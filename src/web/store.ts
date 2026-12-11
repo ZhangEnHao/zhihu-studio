@@ -71,6 +71,25 @@ export class Store {
     this.set({ tasks: snapshot, progress, selectedTaskId: selected });
   }
 
+  /**
+   * 就地更新一条任务（保存/识别之后立刻反映到界面）。
+   *
+   * 不等下一次 `/api/tasks` 拉取：保存成功后列表标题要马上变，
+   * 否则用户会看到「配置里已经改了、列表还是旧名字」——这正是之前的错位。
+   */
+  upsertTask(config: TaskConfig): void {
+    const tasks = this.state.tasks.tasks;
+    const index = tasks.findIndex((entry) => entry.config.id === config.id);
+    const nextTasks =
+      index === -1
+        ? [...tasks, { config, runtime: { taskId: config.id, status: 'idle' as const } }]
+        : tasks.map((entry, position) => (position === index ? { ...entry, config } : entry));
+    this.set({
+      tasks: { tasks: nextTasks, activeRun: this.state.tasks.activeRun },
+      selectedTaskId: this.state.selectedTaskId ?? config.id,
+    });
+  }
+
   setProgress(taskId: string, progress: RunProgress): void {
     const next = new Map(this.state.progress);
     next.set(taskId, progress);

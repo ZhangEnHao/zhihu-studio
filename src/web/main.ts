@@ -7,7 +7,7 @@
 import { api, subscribeEvents } from './api.js';
 import { el, on } from './dom.js';
 import { store, type AppState } from './store.js';
-import { mountTasksView } from './views/tasks.js';
+import { mountTasksView } from './views/tasks/index.js';
 import { mountLogsView } from './views/logs.js';
 import { mountDataView } from './views/data.js';
 import { mountOutputsView } from './views/outputs.js';

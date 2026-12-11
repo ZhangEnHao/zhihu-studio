@@ -19,7 +19,7 @@ let sleep: (ms: number) => Promise<void>;
 let store: { state: never; setInfo: (value: unknown) => void; setTasks: (value: unknown) => void; appendLogs: (value: unknown) => void; setFilter: (value: unknown) => void };
 let ctx: { toast: (message: string) => void; navigate: () => void; refresh: () => Promise<void> };
 let views: {
-  tasks: typeof import('../web/views/tasks.js');
+  tasks: typeof import('../web/views/tasks/index.js');
   logs: typeof import('../web/views/logs.js');
   data: typeof import('../web/views/data.js');
   outputs: typeof import('../web/views/outputs.js');
@@ -220,7 +220,7 @@ before(async () => {
   root = stub.document.registerMountPoint('mount');
 
   views = {
-    tasks: await import('../web/views/tasks.js'),
+    tasks: await import('../web/views/tasks/index.js'),
     logs: await import('../web/views/logs.js'),
     data: await import('../web/views/data.js'),
     outputs: await import('../web/views/outputs.js'),
@@ -249,17 +249,18 @@ test('store：任务快照与日志追加', () => {
   void snapshot;
 });
 
-test('任务视图：挂载并渲染任务行与编辑器', () => {
+test('任务视图：挂载并渲染任务行与「新建任务」', () => {
   const view = views.tasks.mountTasksView(ctx as never);
   const element = asElement(view.root);
   view.update((store as unknown as { state: never }).state);
   assert.ok(element.querySelectorAll('.task-row').length >= 1, '应渲染任务行');
-  assert.ok(element.querySelectorAll('.card').length >= 2, '应有列表卡与编辑卡');
   const buttons = element.querySelectorAll('button');
   assert.ok(buttons.some((button) => button.textContent.includes('新建任务')));
+  // 配置改成了右侧抽屉：未打开时页面上不应有抽屉
+  assert.equal(element.querySelectorAll('[data-drawer="panel"]').length, 0, '默认不显示抽屉');
 });
 
-test('任务视图：点「编辑」会打开配置面板', async () => {
+test('任务视图：点「编辑」从右侧滑出抽屉（不再有页面下方的编辑卡）', async () => {
   const view = views.tasks.mountTasksView(ctx as never);
   const element = asElement(view.root);
   view.update((store as unknown as { state: never }).state);
@@ -267,19 +268,27 @@ test('任务视图：点「编辑」会打开配置面板', async () => {
   assert.ok(editButton, '应有编辑按钮');
   editButton.fire('click');
   await sleep(5);
-  assert.ok(element.querySelectorAll('input').length >= 5, '配置面板应有输入框');
-  assert.ok(element.querySelectorAll('select').length >= 2);
+
+  const panel = element.querySelector('[data-drawer="panel"]');
+  assert.ok(panel, '应出现抽屉面板');
+  assert.equal(panel?.querySelector('.drawer-title')?.textContent, '任务配置');
+  assert.ok(panel!.querySelectorAll('input').length >= 5, '抽屉里应有输入框');
+  assert.ok(panel!.querySelectorAll('select').length >= 2);
+  // 关闭按钮存在，且点它能收起抽屉
+  const closeButton = panel!.querySelectorAll('button').find((button) => button.textContent === '×');
+  assert.ok(closeButton, '抽屉应有关闭按钮');
+  closeButton!.fire('click');
+  assert.equal(element.querySelectorAll('[data-drawer="panel"]').length, 0, '点关闭后抽屉应移除');
 });
 
-/** 打开「新建任务」并返回编辑卡（第二张 card）。 */
+/** 打开「新建任务」并返回抽屉面板。 */
 function openNewTask(root: StubElement): StubElement {
   const newButton = root.querySelectorAll('button').find((button) => button.textContent === '新建任务');
   assert.ok(newButton, '应有新建任务按钮');
   newButton.fire('click');
-  const cards = root.querySelectorAll('.card');
-  const editor = cards[1];
-  assert.ok(editor, '应有编辑卡');
-  return editor;
+  const panel = root.querySelector('[data-drawer="panel"]');
+  assert.ok(panel, '应有抽屉面板');
+  return panel as StubElement;
 }
 
 test('任务视图：新建任务里填的链接会被保存（回归：识别链接报「请先填写知乎链接或昵称」）', async () => {
@@ -307,6 +316,12 @@ test('任务视图：新建任务里填的链接会被保存（回归：识别�
   assert.equal(payload.target, target, '保存的应该是输入框里刚填的链接');
   assert.equal(payload.imageMode, 'original', '图片质量默认原图');
   assert.deepEqual(payload.kinds, ['answer', 'article'], '默认内容类型 = 回答 + 文章（文集）');
+
+  // 保存后抽屉不关、数据不清空（此前保存即消失，看着像丢了数据）
+  const panelAfter = element.querySelector('[data-drawer="panel"]');
+  assert.ok(panelAfter, '保存后抽屉应保持打开');
+  const targetAfter = panelAfter?.querySelector('[data-field="target"]');
+  assert.equal((targetAfter as unknown as { value: string } | null)?.value, target, '保存后输入框里的值不应被清空');
 });
 
 test('任务视图：识别链接后书名按「昵称的知乎文集」自动填充', async () => {
@@ -320,29 +335,94 @@ test('任务视图：识别链接后书名按「昵称的知乎文集」自动�
   (targetInput as unknown as { value: string }).value = 'Solana';
   targetInput.fire('input');
 
-  // 编辑卡里的识别按钮（列表行上还有同名的按钮，这里只在编辑卡里找）
+  // 抽屉里的识别按钮（列表行上还有同名的按钮，这里只在抽屉里找）
   const recognizeButton = editor
     .querySelectorAll('button')
     .find((button) => button.textContent === '识别链接');
-  assert.ok(recognizeButton, '编辑器里应有识别链接按钮');
+  assert.ok(recognizeButton, '抽屉里应有识别链接按钮');
   recognizeButton.fire('click');
   await sleep(20);
 
-  const editorAfter = element.querySelectorAll('.card')[1] as StubElement;
-  const nameInput = editorAfter.querySelector('[data-field="name"]');
+  const panelAfter = element.querySelector('[data-drawer="panel"]') as StubElement;
+  const nameInput = panelAfter.querySelector('[data-field="name"]');
   assert.ok(nameInput, '应有书名输入框');
   assert.equal(nameInput.getAttribute('value'), 'Solana的知乎文集', '书名默认 = 昵称 + 的知乎 + 文集');
 
   // 切到「只抓回答」后，书名默认值应跟着变成「回答合集」
-  const typeSelect = editorAfter.querySelector('[data-field="contentType"]');
+  const typeSelect = panelAfter.querySelector('[data-field="contentType"]');
   assert.ok(typeSelect, '应有内容类型选择器');
   (typeSelect as unknown as { value: string }).value = 'answer';
   typeSelect.fire('change');
   await sleep(10);
 
-  const editorTyped = element.querySelectorAll('.card')[1] as StubElement;
-  const nameAfter = editorTyped.querySelector('[data-field="name"]');
+  const nameAfter = panelAfter.querySelector('[data-field="name"]');
   assert.equal(nameAfter?.getAttribute('value'), 'Solana的知乎回答合集');
+});
+
+test('任务视图：已保存的任务识别后，列表标题跟着更新（不再一直「未命名」）', async () => {
+  // 用一份「名字为空」的已保存任务，复现用户看到的现象：列表叫「未命名」、抽屉里却已识别到作者
+  store.setTasks({
+    tasks: [{ config: { ...taskSnapshot.tasks[0]!.config, name: '', authorName: '' }, runtime: taskSnapshot.tasks[0]!.runtime }],
+    activeRun: null,
+  } as never);
+
+  const view = views.tasks.mountTasksView(ctx as never);
+  const element = asElement(view.root);
+  view.update((store as unknown as { state: never }).state);
+
+  const rowBefore = element.querySelectorAll('.task-row')[0];
+  assert.match(rowBefore.querySelector('.task-title-text')?.textContent ?? '', /未命名/, '一开始是未命名');
+
+  element.querySelectorAll('button').find((button) => button.textContent === '编辑')!.fire('click');
+  await sleep(5);
+  const panel = element.querySelector('[data-drawer="panel"]') as StubElement;
+  assert.ok(panel, '抽屉应打开');
+
+  posted.length = 0;
+  panel.querySelectorAll('button').find((button) => button.textContent === '识别链接')!.fire('click');
+  await sleep(30);
+
+  // 识别结果落库：基底是服务端那份任务，只覆盖 target/name/authorName
+  const saved = posted.find((entry) => entry.key === 'POST /api/tasks');
+  assert.ok(saved, '已保存的任务识别后应把书名落库');
+  const payload = saved?.body as Record<string, unknown>;
+  assert.equal(payload.name, 'Solana的知乎文集', '书名按「昵称 + 内容类型」生成');
+  assert.equal(payload.target, taskSnapshot.tasks[0]!.config.target, '链接保持不变');
+
+  // 列表标题随识别结果更新
+  const rowAfter = element.querySelectorAll('.task-row')[0];
+  assert.match(rowAfter.querySelector('.task-title-text')?.textContent ?? '', /Solana的知乎文集/);
+
+  // 复原共享状态，避免影响后面的用例
+  store.setTasks(taskSnapshot as never);
+});
+
+test('任务视图：列表键控复用，状态刷新不重建行 DOM', async () => {
+  store.setTasks(taskSnapshot as never);
+  const view = views.tasks.mountTasksView(ctx as never);
+  const element = asElement(view.root);
+  view.update((store as unknown as { state: never }).state);
+
+  const rowFirst = element.querySelectorAll('.task-row')[0];
+  assert.ok(rowFirst, '应有任务行');
+
+  // 模拟 SSE 推来一次新状态（运行中 + 新消息）
+  store.setTasks({
+    tasks: [
+      {
+        config: { ...taskSnapshot.tasks[0]!.config, name: '改过的书名' },
+        runtime: { taskId: 'task-1', status: 'running', message: '抓取中' },
+      },
+    ],
+    activeRun: { taskId: 'task-1', runId: 'r1' },
+  } as never);
+  view.update((store as unknown as { state: never }).state);
+
+  const rowAfter = element.querySelectorAll('.task-row')[0];
+  assert.equal(rowAfter, rowFirst, '同一任务的行应是同一个 DOM 节点（键控复用，不重建）');
+  assert.equal(rowAfter.querySelector('.task-title-text')?.textContent, '改过的书名', '文本应被 patch');
+
+  store.setTasks(taskSnapshot as never);
 });
 
 test('日志视图：控制台渲染 + 过滤 + 清空', async () => {

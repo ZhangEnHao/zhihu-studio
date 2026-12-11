@@ -2,6 +2,7 @@
 import type { DataItemRow, DataOverview, ItemRecord } from '../../shared/contracts.js';
 import { api } from '../api.js';
 import { clear, debounce, el, fmtBytes, fmtNumber, fmtTime, on, stripMarkdown } from '../dom.js';
+import { buildButton } from '../components/button.js';
 import type { AppState } from '../store.js';
 import type { ViewContext, ViewInstance } from '../main.js';
 
@@ -411,11 +412,3 @@ export function mountDataView(ctx: ViewContext): ViewInstance {
   };
 }
 
-function buildButton(label: string, variant: string, handler: () => void | Promise<void>): HTMLElement {
-  const cls = variant === 'primary' ? 'btn sm primary' : variant === 'danger' ? 'btn sm danger' : 'btn sm';
-  const button = el('button', { class: cls }, label);
-  on(button, 'click', () => {
-    void handler();
-  });
-  return button;
-}

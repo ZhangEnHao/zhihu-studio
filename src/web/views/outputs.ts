@@ -1,7 +1,8 @@
 /** 输出历史：历次生成结果与产物入口。 */
 import type { OutputRecord } from '../../shared/contracts.js';
 import { api } from '../api.js';
-import { el, fmtBytes, fmtNumber, fmtTime, on } from '../dom.js';
+import { el, fmtBytes, fmtNumber, fmtTime } from '../dom.js';
+import { buildButton } from '../components/button.js';
 import type { AppState } from '../store.js';
 import type { ViewContext, ViewInstance } from '../main.js';
 
@@ -153,11 +154,3 @@ function statusLabel(status: string): string {
   )[status] ?? status;
 }
 
-function buildButton(label: string, variant: string, handler: () => void | Promise<void>): HTMLElement {
-  const cls = variant === 'primary' ? 'btn sm primary' : 'btn sm';
-  const button = el('button', { class: cls }, label);
-  on(button, 'click', () => {
-    void handler();
-  });
-  return button;
-}
