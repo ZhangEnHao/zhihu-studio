@@ -67,6 +67,8 @@ export interface TaskRowHandlers {
   onRun(task: TaskConfig): void;
   onCancel(task: TaskConfig): void;
   onRebuild(task: TaskConfig): void;
+  /** 打开这个任务的产物目录（还没生成过由服务端给出提示）。 */
+  onOpenDir(task: TaskConfig): void;
   onRemove(task: TaskConfig): void;
 }
 
@@ -113,6 +115,7 @@ export function createTaskRow(model: TaskRowModel, handlers: TaskRowHandlers): T
     button('预览清单', '', () => handlers.onPreview(config)),
     model.running ? cancelButton : runButton,
     button('重新排版', '', () => handlers.onRebuild(config)),
+    button('打开目录', '', () => handlers.onOpenDir(config)),
     button('删除', 'danger', () => handlers.onRemove(config)),
   );
 

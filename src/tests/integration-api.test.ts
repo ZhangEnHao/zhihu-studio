@@ -187,6 +187,20 @@ test('HTTP API 全流程：信息 → 任务 → 运行 → 数据 → 产物 �
     );
     assert.ok(books.books.some((book) => book.overview.itemCount === 11 && book.bytes > 0));
 
+    // ---------- 任务产物目录（任务行「打开目录」由服务端解析，界面不拼路径）
+    const taskDir = await tasks.outputDirFor(task.id);
+    assert.ok(taskDir, '跑完之后应能解析出这个任务的产物目录');
+    assert.equal(fs.existsSync(taskDir), true);
+    assert.ok(
+      path.resolve(taskDir).startsWith(path.resolve(info.outputDir)),
+      `产物目录必须落在产物根目录内，实际：${taskDir}`,
+    );
+    // 还没生成过的任务：宁可返回 null 让界面提示「先跑一次」，也不要打开别人的书
+    const fresh = await tasks.save({ target: 'https://www.zhihu.com/people/never-ran' });
+    assert.equal(await tasks.outputDirFor(fresh.id), null, '没生成过的任务不该有产物目录');
+    assert.equal(await tasks.outputDirFor('task-does-not-exist'), null, '不存在的任务返回 null');
+    await tasks.remove(fresh.id);
+
     // ---------- 日志与诊断
     const logsPayload = await call<{ entries: Array<{ msg: string }>; lastSeq: number }>(
       base,

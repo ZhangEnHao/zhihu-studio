@@ -53,6 +53,7 @@ export function mountTasksView(ctx: ViewContext): ViewInstance {
     onRun: (task: TaskConfig) => void runTask(task.id),
     onCancel: (task: TaskConfig) => void cancelTask(task.id),
     onRebuild: (task: TaskConfig) => void rebuild(task.id),
+    onOpenDir: (task: TaskConfig) => void openOutputDir(task.id),
     onRemove: (task: TaskConfig) => void removeTask(task),
   };
 
@@ -275,6 +276,21 @@ export function mountTasksView(ctx: ViewContext): ViewInstance {
       ctx.toast('离线重排版已开始（不联网，用本地数据）', 'info');
     } catch (error) {
       ctx.toast((error as Error).message, 'error');
+    }
+  }
+
+  /**
+   * 打开这个任务的产物目录。
+   *
+   * 目录由服务端解析（最近一次生成的 outputDir / 按 target 精确匹配的工作区），
+   * 界面不拼路径：书名、分卷、自定义产物目录都会让「output/<昵称>」这种猜测失效。
+   */
+  async function openOutputDir(id: string): Promise<void> {
+    try {
+      const result = await api.openTaskDir(id);
+      ctx.toast(`已打开：${result.path}`, 'info');
+    } catch (error) {
+      ctx.toast((error as Error).message, 'warn');
     }
   }
 

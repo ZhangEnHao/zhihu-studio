@@ -98,15 +98,7 @@ export function mountOutputsView(ctx: ViewContext): ViewInstance {
           el(
             'div',
             { class: 'row' },
-            record.epub[0]
-              ? buildButton('打开 EPUB 所在目录', '', async () => {
-                  try {
-                    await api.openPath(record.outputDir);
-                  } catch (error) {
-                    ctx.toast((error as Error).message, 'error');
-                  }
-                })
-              : null,
+            // 这里只留一个入口：EPUB 就在产物目录里，再放一个「打开 EPUB 所在目录」纯属重复
             buildButton('打开目录', '', async () => {
               try {
                 await api.openPath(record.outputDir);

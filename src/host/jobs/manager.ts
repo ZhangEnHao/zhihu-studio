@@ -27,7 +27,7 @@ import { CancelledError, StageRegistry, type BuildState, type StageHooks } from 
 import { WorkspaceStore, bookRootFor, findWorkspaceByTarget, newBuildId } from '../workspace/store.js';
 import { EngineSupervisor, EngineError } from '../engine/supervisor.js';
 import { loadPacks, probePack, type PackSource } from '../engine/packs.js';
-import { ensureDir, readJsonSync, writeJsonAtomic } from '../util/fsx.js';
+import { ensureDir, exists, readJsonSync, writeJsonAtomic } from '../util/fsx.js';
 import { newId } from '../util/text.js';
 import path from 'node:path';
 
@@ -421,6 +421,34 @@ export class TaskManager {
     const task = this.get(taskId);
     if (!task) return null;
     return findWorkspaceByTarget(this.config.paths.outputDir, task.target);
+  }
+
+  /**
+   * 任务对应的产物目录（任务行「打开目录」用）。
+   *
+   * 顺序：
+   * 1. 本次运行记下的 outputDir（最准：带分卷/自定义产物目录都对）；
+   * 2. 输出目录里 target/token/昵称 与任务**精确匹配**的工作区（重启后靠它）；
+   * 3. 目录已按作者昵称建好、但还没写 source.json 的情况。
+   *
+   * 找不到就返回 null：界面提示「先跑一次生成」，绝不退回到「随便开一个目录」。
+   */
+  async outputDirFor(taskId: string): Promise<string | null> {
+    const task = this.get(taskId);
+    if (!task) return null;
+
+    const last = this.runtimeOf(taskId).result?.outputDir;
+    if (last && exists(last)) return last;
+
+    const store = await findWorkspaceByTarget(this.config.paths.outputDir, task.target, { fallbackSingle: false });
+    if (store && exists(store.root)) return store.root;
+
+    const author = (task.authorName ?? '').trim();
+    if (author) {
+      const guessed = bookRootFor(this.config.paths.outputDir, author);
+      if (exists(guessed)) return guessed;
+    }
+    return null;
   }
 
   async shutdown(): Promise<void> {

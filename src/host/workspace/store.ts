@@ -366,13 +366,27 @@ export function normalizeTargetKey(raw: string): string {
     .toLowerCase();
 }
 
+export interface FindWorkspaceOptions {
+  /**
+   * 目标对不上时，是否退回「输出目录里只有一个文集就用它」。
+   *
+   * 数据浏览 / 离线重排需要这条兜底（用户写了个昵称也该能跑）；
+   * 「打开目录」不需要——那会把别人的书打开，看着像 bug。
+   */
+  fallbackSingle?: boolean;
+}
+
 /**
  * 在输出目录里按 target 找已有文集（离线重排 / 数据浏览都靠它）。
  *
  * 匹配放宽到「token / 昵称 / 目录名 / 原始目标」四种写法，并且：
  * 只有一个文集时直接返回它——用户点「重新排版」时不该因为写了个昵称就报错。
  */
-export async function findWorkspaceByTarget(outputDir: string, target: string): Promise<WorkspaceStore | null> {
+export async function findWorkspaceByTarget(
+  outputDir: string,
+  target: string,
+  options: FindWorkspaceOptions = {},
+): Promise<WorkspaceStore | null> {
   const key = normalizeTargetKey(target);
   const matches: WorkspaceStore[] = [];
   const candidates: WorkspaceStore[] = [];
@@ -403,6 +417,7 @@ export async function findWorkspaceByTarget(outputDir: string, target: string): 
     if (key && keys.includes(key)) matches.push(store);
   }
   if (matches.length) return matches[0] as WorkspaceStore;
+  if (options.fallbackSingle === false) return null;
   return candidates.length === 1 ? (candidates[0] as WorkspaceStore) : null;
 }
 

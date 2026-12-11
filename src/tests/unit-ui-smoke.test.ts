@@ -30,6 +30,8 @@ let views: {
 const toasts: string[] = [];
 /** 记下所有写请求体，用来断言界面到底提交了什么（保存链接的回归就靠它）。 */
 const posted: Array<{ key: string; body: unknown }> = [];
+/** 记下所有请求（含无 body 的 POST，比如「打开目录」），用来断言按钮真的调了接口。 */
+const requested: string[] = [];
 
 const recognizedProfile = {
   token: 'solana',
@@ -176,8 +178,36 @@ const responses: Record<string, unknown> = {
     comments: [{ id: 'c1', author: '读者', voteup: 3, time: '', text: '写得好', isAuthor: false, isPinned: false, replies: [] }],
   },
   'GET /api/tasks/task-1/topics': { topics: { 副业与赚钱: ['9001'] } },
-  'GET /api/outputs': { records: [] },
-  'GET /api/books': { books: [] },
+  // 输出历史里刻意放一条**带 EPUB** 的记录：用来盯住「打开 EPUB 所在目录」这个重复按钮不再回来
+  'GET /api/outputs': {
+    records: [
+      {
+        id: 'build-1',
+        taskId: 'task-1',
+        bookTitle: '演示文集',
+        outputDir: 'C:/data/output/示例作者',
+        createdAt: Date.now(),
+        status: 'success',
+        message: '11 篇 · 1 卷 · 0 条提示',
+        itemCount: 11,
+        volumes: 1,
+        epub: ['C:/data/output/示例作者/演示文集.epub'],
+        markdownIndex: 'C:/data/output/示例作者/00_目录.md',
+        bytes: 1024,
+      },
+    ],
+  },
+  'GET /api/books': {
+    books: [
+      {
+        root: 'C:/data/output/Solana',
+        name: 'Solana',
+        overview: { itemCount: 24, topics: [], kinds: {} },
+        bytes: 2048,
+      },
+    ],
+  },
+  'POST /api/tasks/task-1/open': { opened: true, path: 'C:/data/output/示例作者' },
   'GET /api/engine/auth-status': { loggedIn: true, name: '示例作者' },
   'GET /api/settings': info.settings,
 };
@@ -193,6 +223,7 @@ before(async () => {
     const key = `${method} ${String(url).split('?')[0] ?? ''}`;
     const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : undefined;
     if (body !== undefined) posted.push({ key, body });
+    requested.push(key);
 
     // 动态路径（任务 id 是随机的）在这里按前缀兜住
     let data = responses[key];
@@ -423,6 +454,33 @@ test('任务视图：列表键控复用，状态刷新不重建行 DOM', async (
   const rowAfter = element.querySelectorAll('.task-row')[0];
   assert.equal(rowAfter, rowFirst, '同一任务的行应是同一个 DOM 节点（键控复用，不重建）');
   assert.equal(rowAfter.querySelector('.task-title-text')?.textContent, '改过的书名', '文本应被 patch');
+
+  store.setTasks(taskSnapshot as never);
+});
+
+test('任务视图：任务行有「打开目录」，点了会请服务端打开该任务的产物目录', async () => {
+  store.setTasks(taskSnapshot as never);
+  const view = views.tasks.mountTasksView(ctx as never);
+  const element = asElement(view.root);
+  view.update((store as unknown as { state: never }).state);
+
+  const openButton = element
+    .querySelectorAll('.task-row button')
+    .find((button) => button.textContent === '打开目录');
+  assert.ok(openButton, '每个任务行都应有「打开目录」按钮');
+
+  requested.length = 0;
+  const toastsBefore = toasts.length;
+  openButton.fire('click');
+  await sleep(30);
+
+  assert.ok(
+    requested.includes('POST /api/tasks/task-1/open'),
+    `点「打开目录」应调用任务的打开接口，实际请求：${requested.join(' / ')}`,
+  );
+  // 目录由服务端解析，界面只把结果显示出来（别自己拼 output/<昵称>）
+  assert.match(toasts[toasts.length - 1] ?? '', /C:\/data\/output\/示例作者/, '应提示实际打开的目录');
+  assert.ok(toasts.length > toastsBefore);
 
   store.setTasks(taskSnapshot as never);
 });
@@ -669,6 +727,31 @@ test('输出视图与设置视图能挂载', async () => {
   const settingsRoot = asElement(settings.root);
   assert.ok(settingsRoot.querySelectorAll('.card').length >= 3);
   assert.ok(settingsRoot.querySelectorAll('button').some((button) => button.textContent.includes('登录知乎')));
+});
+
+test('输出历史：产物入口只留「打开目录」（不再有重复的「打开 EPUB 所在目录」）', async () => {
+  const view = views.outputs.mountOutputsView(ctx as never);
+  const element = asElement(view.root);
+  view.update((store as unknown as { state: never }).state);
+  await sleep(40);
+
+  const labels = element.querySelectorAll('button').map((button) => button.textContent);
+  assert.ok(labels.includes('打开目录'), `应有「打开目录」按钮，实际：${labels.join(' / ')}`);
+  // 这条记录本身带 epub，所以旧代码一定会渲染出两个按钮；现在只该有一个
+  assert.ok(
+    !labels.some((label) => /EPUB/i.test(label)),
+    `产物入口不该再出现 EPUB 目录按钮，实际：${labels.join(' / ')}`,
+  );
+
+  // 点「输出历史」那一条的「打开目录」：打开的是这条记录的产物目录（不是书库那本）
+  const historyCard = element.querySelectorAll('.card')[1];
+  assert.ok(historyCard, '应有输出历史卡片');
+  requested.length = 0;
+  historyCard.querySelectorAll('button').find((button) => button.textContent === '打开目录')!.fire('click');
+  await sleep(20);
+  assert.ok(requested.includes('POST /api/open'), `应调用打开路径接口，实际：${requested.join(' / ')}`);
+  const opened = posted.filter((entry) => entry.key === 'POST /api/open').pop();
+  assert.equal((opened?.body as { targetPath?: string })?.targetPath, 'C:/data/output/示例作者');
 });
 
 test('API 客户端：成功与失败分支', async () => {

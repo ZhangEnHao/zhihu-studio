@@ -86,6 +86,9 @@ export const api = {
     request<{ items: ItemRef[]; kinds: Record<string, number> }>('POST', `/api/tasks/${encodeURIComponent(id)}/preview`),
   rebuild: (id: string, body: { force?: boolean } = {}) =>
     request<{ runId: string }>('POST', `/api/tasks/${encodeURIComponent(id)}/rebuild`, body),
+  /** 打开这个任务的产物目录（服务端负责解析目录，避免界面自己拼路径）。 */
+  openTaskDir: (id: string) =>
+    request<{ opened: boolean; path: string }>('POST', `/api/tasks/${encodeURIComponent(id)}/open`),
 
   data: (id: string) => request<DataOverview>('GET', `/api/tasks/${encodeURIComponent(id)}/data`),
   items: (id: string, query: Record<string, string> = {}) => {

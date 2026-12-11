@@ -150,6 +150,20 @@ export function buildRouter(deps: ApiDeps): Router {
     return ok(result);
   });
 
+  /**
+   * 打开这个任务的产物目录（任务行「打开目录」）。
+   *
+   * 目录由 TaskManager 解析（最近一次产物 / 按 target 精确匹配的工作区），
+   * 这里只负责「存在才打开」——还没生成过就明确告诉用户，而不是打开个空目录。
+   */
+  router.post('/api/tasks/:id/open', async (ctx) => {
+    const dir = await tasks.outputDirFor(ctx.params.id as string);
+    if (!dir) return fail('NOT_FOUND', '这个任务还没有产物目录，先点「开始」生成一次');
+    openPath(dir);
+    logs.append('info', `已打开产物目录：${dir}`, { source: 'ui' });
+    return ok({ opened: true, path: dir });
+  });
+
   // ---------------------------------------------------------------- 数据浏览
   router.get('/api/tasks/:id/data', async (ctx) => {
     const store = await tasks.workspaceFor(ctx.params.id as string);
