@@ -23,8 +23,11 @@
     "verify": "pnpm run build && pnpm run test",
     "clean": "node scripts/clean.mjs",
     "desktop": "node desktop/dev.cjs",
+    "prepack:desktop": "node scripts/pack-guard.mjs",
     "pack:desktop": "electron-builder --config desktop/electron-builder.yml --dir",
+    "prepack:win": "node scripts/pack-guard.mjs",
     "pack:win": "electron-builder --config desktop/electron-builder.yml --win --x64",
+    "prepack:mac": "node scripts/pack-guard.mjs",
     "pack:mac": "electron-builder --config desktop/electron-builder.yml --mac --x64 --arm64"
   },
   "devDependencies": {
