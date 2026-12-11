@@ -1,0 +1,64 @@
+# electron-builder 配置：Windows（x64）与 macOS（Intel + Apple Silicon）
+#
+# 打包命令：
+#   npm run pack:win     → dist-desktop/*.exe
+#   npm run pack:mac     → dist-desktop/*.dmg（x64 与 arm64 各一份）
+#   npm run pack:desktop → 仅解包目录，用于本地验证
+#
+# 前置：devDependencies 里已含 electron，和 `electron-builder`（`npm i -D electron electron-builder`）。
+# 没有 Electron 也能用：README 里的「浏览器模式」不需要打包。
+
+appId: online.yaozeyuan.zhihu-studio
+productName: 知乎文集工作台
+copyright: zhihu-studio
+directories:
+  output: dist-desktop
+  buildResources: desktop/build
+
+# 只带运行时需要的东西（dist + packs + 前端静态资源），不含 TypeScript 源码
+files:
+  - dist/**/*
+  - packs/**/*
+  - package.json
+  - '!**/*.map'
+  - '!**/__pycache__/**'
+  - '!**/.chrome-debug-profile/**'
+  - '!**/output/**'
+  - '!**/.probe/**'
+
+extraMetadata:
+  main: desktop/main.cjs
+
+asar: true
+asarUnpack:
+  # Python 引擎包必须留在真实文件系统里（python 不能从 asar 里执行脚本）
+  - packs/**
+
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  artifactName: '${productName}-${version}-win-${arch}.${ext}'
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  shortcutName: 知乎文集工作台
+  createDesktopShortcut: true
+
+mac:
+  category: public.app-category.productivity
+  target:
+    # Intel 与 Apple Silicon 都要出包（用户明确要求支持 Intel）
+    - target: dmg
+      arch: [x64, arm64]
+  artifactName: '${productName}-${version}-mac-${arch}.${ext}'
+  darkModeSupport: true
+
+dmg:
+  title: 知乎文集工作台
+
+linux:
+  target: [AppImage]
+  category: Utility

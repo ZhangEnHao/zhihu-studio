@@ -1,0 +1,341 @@
+/**
+ * 界面冒烟测试：用 DOM 桩把五个视图真正挂载一遍。
+ *
+ * 覆盖的是「跑起来不炸」：视图挂载、状态更新、按钮回调、日志控制台渲染与过滤。
+ * 手写 DOM 的界面最容易栽在这类运行时错误上（例如某处 querySelector 返回 null、
+ * 事件回调里拼错字段），而 TypeScript 是查不出来的。
+ *
+ * 注意：桩必须在 before 钩子里装、在 after 里还原——同一进程跑多个测试文件时，
+ * 全局 document/fetch 被污染会直接把别的测试搞挂（这里踩过）。
+ */
+import assert from 'node:assert/strict';
+import test, { after, before } from 'node:test';
+
+import { asElement, installDomStub, StubElement, type InstalledStub } from './helpers/dom-stub.js';
+
+let stub: InstalledStub;
+let root: StubElement;
+let sleep: (ms: number) => Promise<void>;
+let store: { state: never; setInfo: (value: unknown) => void; setTasks: (value: unknown) => void; appendLogs: (value: unknown) => void; setFilter: (value: unknown) => void };
+let ctx: { toast: (message: string) => void; navigate: () => void; refresh: () => Promise<void> };
+let views: {
+  tasks: typeof import('../web/views/tasks.js');
+  logs: typeof import('../web/views/logs.js');
+  data: typeof import('../web/views/data.js');
+  outputs: typeof import('../web/views/outputs.js');
+  settings: typeof import('../web/views/settings.js');
+  logconsole: typeof import('../web/components/logconsole.js');
+  api: typeof import('../web/api.js');
+};
+const toasts: string[] = [];
+
+/** 把状态对象喂给视图（视图只读 state，不需要 store 的方法）。 */
+let snapshot: unknown;
+
+const info = {
+  version: '1.0.0',
+  dataDir: 'C:/data',
+  outputDir: 'C:/data/output',
+  packs: [
+    {
+      id: 'zhihu-spyder',
+      name: '知乎爬虫引擎',
+      version: '1.0.0',
+      available: true,
+      dir: 'C:/pack',
+      probe: { ok: true, python: 'python', pythonVersion: '3.13.1', missing: [] },
+      capabilities: { sources: ['author_answers'], features: ['comments'] },
+      runtime: { command: ['{python}', 'engine.py'] },
+      protocol: 1,
+    },
+  ],
+  settings: {
+    dataDir: 'C:/data',
+    pythonPath: 'python',
+    chromePath: '',
+    chromeDebugPort: 9223,
+    requestDelay: 2,
+    detailConcurrency: 1,
+    imageConcurrency: 4,
+    serverPort: 8790,
+    openOutputOnFinish: false,
+    defaultImageMode: 'hd',
+    enabledPacks: [],
+    activePackId: 'demo-offline',
+    theme: 'light',
+  },
+  platform: 'win32 x64',
+  node: 'v24.0.0',
+  desktop: false,
+};
+
+const taskSnapshot = {
+  tasks: [
+    {
+      config: {
+        id: 'task-1',
+        target: 'https://www.zhihu.com/people/demo',
+        name: '演示文集',
+        kinds: ['answer', 'article'],
+        sort: [{ field: 'voteup', direction: 'desc' }],
+        flat: false,
+        withComments: true,
+        commentScan: 100,
+        commentTop: 50,
+        commentReplies: 10,
+        imageMode: 'hd',
+        useTaxonomy: false,
+        incremental: true,
+        full: false,
+        force: false,
+        offline: false,
+        volumeLimit: 0,
+      },
+      runtime: { taskId: 'task-1', status: 'success', message: '完成' },
+    },
+  ],
+  activeRun: null,
+};
+
+const logEntries = [
+  { seq: 1, at: Date.now(), level: 'info', source: 'pipeline', msg: '▶ 阶段：配置' },
+  { seq: 2, at: Date.now(), level: 'warn', source: 'engine:zhihu-spyder', msg: '接口返回 403，预热后重试' },
+  { seq: 3, at: Date.now(), level: 'error', source: 'pipeline', msg: '任务失败：未登录' },
+];
+
+const responses: Record<string, unknown> = {
+  'GET /api/info': info,
+  'GET /api/tasks': taskSnapshot,
+  'GET /api/logs': {
+    entries: logEntries,
+    lastSeq: 3,
+    stats: { counts: { debug: 0, info: 1, warn: 1, error: 1 }, lastSeq: 3, buffered: 3 },
+    stages: [],
+  },
+  'GET /api/tasks/task-1/data': {
+    bookTitle: '演示文集',
+    profile: {
+      token: 'demo',
+      screenName: '示例作者',
+      profileUrl: 'https://www.zhihu.com/people/demo',
+      answersCount: 10,
+      articlesCount: 3,
+    },
+    itemCount: 11,
+    withComments: 2,
+    imageCount: 11,
+    imageBytes: 1024,
+    topics: [{ name: '副业与赚钱', count: 4 }],
+    kinds: { answer: 8, article: 3 },
+    hasStore: true,
+  },
+  'GET /api/tasks/task-1/items': {
+    rows: [
+      {
+        id: '9001',
+        kind: 'answer',
+        title: '为什么劝你别在三十岁前创业',
+        topic: '副业与赚钱',
+        voteup: 1284,
+        commentCount: 213,
+        commentsKept: 2,
+        createdAt: Date.now(),
+        bodyLength: 100,
+        url: 'https://x',
+        images: 1,
+      },
+    ],
+    total: 1,
+    page: 1,
+    pageSize: 60,
+  },
+  'GET /api/tasks/task-1/item': {
+    id: '9001',
+    kind: 'answer',
+    title: '为什么劝你别在三十岁前创业',
+    url: 'https://x',
+    author: '示例作者',
+    createdAt: Date.now(),
+    voteup: 1284,
+    commentCount: 213,
+    bodyMd: '正文内容\n\n- 列表项',
+    images: [],
+    fetchedAt: Date.now(),
+    comments: [{ id: 'c1', author: '读者', voteup: 3, time: '', text: '写得好', isAuthor: false, isPinned: false, replies: [] }],
+  },
+  'GET /api/tasks/task-1/topics': { topics: { 副业与赚钱: ['9001'] } },
+  'GET /api/outputs': { records: [] },
+  'GET /api/books': { books: [] },
+  'GET /api/engine/auth-status': { loggedIn: true, name: '示例作者' },
+  'GET /api/settings': info.settings,
+};
+
+before(async () => {
+  stub = installDomStub();
+  stub.document.registerMountPoint('app');
+  stub.document.registerMountPoint('toast-root');
+
+  const globalAny = globalThis as unknown as Record<string, unknown>;
+  globalAny.fetch = async (url: string, init?: { method?: string }) => {
+    const method = init?.method ?? 'GET';
+    const key = `${method} ${String(url).split('?')[0] ?? ''}`;
+    const data = responses[key];
+    return {
+      ok: true,
+      status: 200,
+      json: async () =>
+        data === undefined ? { ok: false, error: { code: 'NOT_FOUND', message: key } } : { ok: true, data },
+      text: async () => '',
+    } as unknown as Response;
+  };
+
+  sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  const storeModule = await import('../web/store.js');
+  store = storeModule.store as unknown as typeof store;
+  globalAny.__studio = { store: storeModule.store };
+  store.setInfo(info as never);
+  store.setTasks(taskSnapshot as never);
+  store.appendLogs(logEntries as never);
+  root = stub.document.registerMountPoint('mount');
+
+  views = {
+    tasks: await import('../web/views/tasks.js'),
+    logs: await import('../web/views/logs.js'),
+    data: await import('../web/views/data.js'),
+    outputs: await import('../web/views/outputs.js'),
+    settings: await import('../web/views/settings.js'),
+    logconsole: await import('../web/components/logconsole.js'),
+    api: await import('../web/api.js'),
+  };
+
+  ctx = {
+    toast: (message: string) => toasts.push(message),
+    navigate: () => undefined,
+    refresh: async () => undefined,
+  };
+});
+
+after(() => {
+  stub.restore();
+});
+
+test('store：任务快照与日志追加', () => {
+  const state = (store as unknown as { state: { tasks: { tasks: unknown[] }; logs: unknown[]; logCounts: Record<string, number> } }).state;
+  assert.equal(state.tasks.tasks.length, 1);
+  assert.equal(state.logs.length, 3);
+  assert.equal(state.logCounts.error, 1);
+  void root;
+  void snapshot;
+});
+
+test('任务视图：挂载并渲染任务行与编辑器', () => {
+  const view = views.tasks.mountTasksView(ctx as never);
+  const element = asElement(view.root);
+  view.update((store as unknown as { state: never }).state);
+  assert.ok(element.querySelectorAll('.task-row').length >= 1, '应渲染任务行');
+  assert.ok(element.querySelectorAll('.card').length >= 2, '应有列表卡与编辑卡');
+  const buttons = element.querySelectorAll('button');
+  assert.ok(buttons.some((button) => button.textContent.includes('新建任务')));
+});
+
+test('任务视图：点「编辑」会打开配置面板', async () => {
+  const view = views.tasks.mountTasksView(ctx as never);
+  const element = asElement(view.root);
+  view.update((store as unknown as { state: never }).state);
+  const editButton = element.querySelectorAll('button').find((button) => button.textContent === '编辑');
+  assert.ok(editButton, '应有编辑按钮');
+  editButton.fire('click');
+  await sleep(5);
+  assert.ok(element.querySelectorAll('input').length >= 5, '配置面板应有输入框');
+  assert.ok(element.querySelectorAll('select').length >= 2);
+});
+
+test('日志视图：控制台渲染 + 过滤 + 清空', async () => {
+  const view = views.logs.mountLogsView(ctx as never);
+  const element = asElement(view.root);
+  view.update((store as unknown as { state: never }).state);
+  await sleep(20);
+
+  assert.ok(element.querySelector('.log-viewport'), '应有日志视口');
+  assert.ok(element.querySelector('.log-toolbar'), '应有工具栏');
+  assert.equal(element.querySelectorAll('.log-row').length, 3);
+
+  // 过滤到 error：只剩 1 行（视图是被动渲染，这里手动推一次状态）
+  store.setFilter({ minLevel: 'error' } as never);
+  view.update((store as unknown as { state: never }).state);
+  await sleep(5);
+  assert.equal(element.querySelectorAll('.log-row').length, 1);
+
+  store.setFilter({ minLevel: 'info' } as never);
+  view.update((store as unknown as { state: never }).state);
+  await sleep(5);
+
+  const clearButton = element.querySelectorAll('button').find((button) => button.textContent === '清空显示');
+  assert.ok(clearButton);
+  clearButton?.fire('click');
+  await sleep(10);
+  void toasts;
+});
+
+test('日志控制台：追加大量日志只渲染可见窗口', () => {
+  const console = new views.logconsole.LogConsole(
+    { minLevel: 'debug', source: '', text: '', followCurrent: false },
+    {
+      onClear: () => undefined,
+      onDiagnostics: () => undefined,
+      onOpenOutputDir: () => undefined,
+      onFilterChange: () => undefined,
+    },
+  );
+  const element = asElement(console.root);
+  const viewport = element.querySelector('.log-viewport') as StubElement;
+  viewport.clientHeight = 440;
+  const entries = Array.from({ length: 2000 }, (_, index) => ({
+    seq: index + 1,
+    at: Date.now(),
+    level: 'info' as const,
+    source: 'pipeline',
+    msg: `第 ${index + 1} 条日志内容`,
+  }));
+  console.setEntries(entries);
+  const rendered = element.querySelectorAll('.log-row').length;
+  assert.ok(rendered > 0, '应该有行被渲染');
+  assert.ok(rendered < 80, `只应渲染可见窗口，实际 ${rendered} 行`);
+});
+
+test('数据视图：概览 + 列表 + 详情', async () => {
+  const view = views.data.mountDataView(ctx as never);
+  const element = asElement(view.root);
+  view.update((store as unknown as { state: never }).state);
+  await sleep(40);
+  assert.ok(element.querySelector('.split'), '应有两栏布局');
+  assert.ok(element.querySelector('table'), '应有内容表格');
+  const row = element.querySelectorAll('tbody tr')[0];
+  assert.ok(row, '应有数据行');
+  row.fire('click');
+  await sleep(20);
+});
+
+test('输出视图与设置视图能挂载', async () => {
+  const outputs = views.outputs.mountOutputsView(ctx as never);
+  outputs.update((store as unknown as { state: never }).state);
+  await sleep(20);
+  assert.ok(asElement(outputs.root).querySelectorAll('.card').length >= 2);
+
+  const settings = views.settings.mountSettingsView(ctx as never);
+  settings.update((store as unknown as { state: never }).state);
+  await sleep(20);
+  const settingsRoot = asElement(settings.root);
+  assert.ok(settingsRoot.querySelectorAll('.card').length >= 3);
+  assert.ok(settingsRoot.querySelectorAll('button').some((button) => button.textContent.includes('登录知乎')));
+});
+
+test('API 客户端：成功与失败分支', async () => {
+  const data = await views.api.api.info();
+  assert.equal((data as { version: string }).version, '1.0.0');
+  await assert.rejects(
+    () => views.api.api.selftest(),
+    (error: unknown) => (error as Error).name === 'ApiError',
+  );
+});

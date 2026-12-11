@@ -1,0 +1,20 @@
+# 统一换行，避免 Windows 上 git 反复提示 LF→CRLF
+* text=auto
+
+# 源码强制 LF（跨平台一致，Python 尤其要紧）
+*.ts   text eol=lf
+*.mjs  text eol=lf
+*.cjs  text eol=lf
+*.js   text eol=lf
+*.py   text eol=lf
+*.json text eol=lf
+*.md   text eol=lf
+*.css  text eol=lf
+*.html text eol=lf
+*.yml  text eol=lf
+*.yaml text eol=lf
+
+# 二进制
+*.png binary
+*.jpg binary
+*.epub binary

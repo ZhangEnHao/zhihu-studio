@@ -1,0 +1,33 @@
+# 忽略规则
+node_modules/
+dist/
+dist-desktop/
+
+# 运行时数据（绝不能进仓库：含 Cookie、抓取内容）
+.zhihu-studio/
+output/
+logs/
+runtime/
+browser-profile/
+diagnostics/
+**/.chrome-debug-profile/
+**/__pycache__/
+*.pyc
+
+# 探针/临时产物
+.probe/
+.probe-runtime/
+.cache/
+
+# 编辑器与系统
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/launch.json
+
+# 本地设置（可能含 Cookie / 签名器路径）
+settings.json
+tasks.json
+.env
+.env.local

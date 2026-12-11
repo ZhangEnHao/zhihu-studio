@@ -1,0 +1,33 @@
+{
+  "name": "zhihu-studio",
+  "version": "1.0.0",
+  "private": true,
+  "description": "知乎文集工作台：把 zhihu-spyder 技能包成带 GUI 的本地工具（抓取 / 分类 / 排序 / 成书）",
+  "type": "module",
+  "packageManager": "pnpm@10.18.3",
+  "engines": {
+    "node": ">=20.11",
+    "pnpm": ">=9"
+  },
+  "bin": {
+    "zhihu-studio": "dist/host/main.js"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node dist/host/main.js",
+    "dev": "node dist/host/main.js --dev",
+    "test": "node --test --test-isolation=none --test-concurrency=1 \"dist/tests/*.test.js\"",
+    "test:isolated": "node --test \"dist/tests/*.test.js\"",
+    "verify": "pnpm run build && pnpm run test",
+    "clean": "node scripts/clean.mjs",
+    "desktop": "node desktop/dev.cjs",
+    "pack:desktop": "electron-builder --config desktop/electron-builder.yml --dir",
+    "pack:win": "electron-builder --config desktop/electron-builder.yml --win --x64",
+    "pack:mac": "electron-builder --config desktop/electron-builder.yml --mac --x64 --arm64"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "typescript": "^5.7.2"
+  }
+}

@@ -1,0 +1,51 @@
+{
+  "id": "zhihu-spyder",
+  "name": "知乎爬虫引擎（zhihu-spyder）",
+  "version": "1.1.0",
+  "description": "把本地 zhihu-spyder 技能包成可替换的抓取引擎。支持两种驱动：HTTP+Cookie（免 Chrome）与浏览器（Chrome）。",
+  "protocol": 1,
+  "runtime": {
+    "command": ["{python}", "-u", "engine.py"],
+    "cwd": ".",
+    "handshake": "portfile",
+    "startupTimeoutMs": 25000
+  },
+  "capabilities": {
+    "sources": ["author_answers", "author_articles"],
+    "features": ["browser_login", "auth_status", "profile", "search", "comments", "images", "incremental", "selftest"],
+    "imageModes": ["hd", "original", "none"]
+  },
+  "params": [
+    {
+      "key": "requestDelay",
+      "label": "请求间隔（秒）",
+      "type": "number",
+      "default": 2,
+      "min": 0.5,
+      "max": 10,
+      "help": "越小越快，越容易被风控。知乎默认 2 秒比较稳。"
+    },
+    {
+      "key": "detailConcurrency",
+      "label": "正文并发",
+      "type": "number",
+      "default": 1,
+      "min": 1,
+      "max": 3,
+      "help": "同一个浏览器会话里并发开标签页；1 最稳，2~3 更快但更容易触发风控。"
+    },
+    {
+      "key": "fetchDriver",
+      "label": "抓取方式",
+      "type": "select",
+      "default": "auto",
+      "options": [
+        { "value": "auto", "label": "自动（有 Cookie 优先免 Chrome）" },
+        { "value": "http", "label": "HTTP + Cookie（完全免 Chrome）" },
+        { "value": "browser", "label": "浏览器（Chrome）" }
+      ],
+      "help": "HTTP 模式只需粘贴一次 Cookie；评论与深分页被签名拦住时会自动回落浏览器。"
+    }
+  ]
+}
+
