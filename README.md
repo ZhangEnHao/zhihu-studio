@@ -16,15 +16,23 @@
 
 ### 方式 A：浏览器模式（无需打包，最省事）
 
-包管理器用 **pnpm**（`packageManager` 已固定版本；Node 20+ 自带 Corepack）：
+包管理器用 **pnpm 12**（`packageManager` 已固定版本；Node 20+ 自带 Corepack）：
 
 ```bash
 cd zhihu-studio
-corepack enable         # 一次性：启用 pnpm（也可以 pnpm install -g pnpm@10）
-pnpm install            # 只装 TypeScript 类型（运行期零依赖）
+corepack enable         # 一次性：启用 pnpm（也可以 pnpm install -g pnpm@12）
+pnpm install            # 只装开发依赖（运行期零依赖）
 pnpm run build          # 编译 TS + 拷贝前端
 pnpm start              # 启动本地服务并自动打开浏览器
 ```
+
+> **别混用 pnpm 版本，也别混用 npm。** `package.json` 的 `packageManager` 与
+> `pnpm-lock.yaml` 里的 `packageManagerDependencies` 是同一份约定：锁文件被哪个
+> pnpm 写过，就继续用那个大版本。两个 pnpm（或 npm 与 pnpm）交替写同一个
+> `node_modules`，在 Windows 上会把 junction 链接搞成「指向自己的环」，
+> 之后任何遍历 `node_modules` 的工具都会报
+> `ELOOP: too many symbolic links`（打包时最容易撞上）。
+> 真遇到了：删掉 `node_modules` 重装一次即可。
 
 打开后进入「设置」页：
 
@@ -61,16 +69,28 @@ pnpm start -- --data-dir D:\zhihu-data
 
 ### 方式 B：桌面外壳（可选）
 
+`electron` 与 `electron-builder` 已经在 `devDependencies` 里，`pnpm install` 会一起装：
+
 ```bash
-pnpm add -D electron electron-builder   # 可选依赖，装不上不影响方式 A
+pnpm install                           # 会顺带下载 Electron 二进制（约 100MB）
 pnpm run icons                         # 生成应用图标（desktop/build/*，已入仓，改了设计才需要重跑）
 pnpm run desktop                       # 开发模式起窗口
-pnpm run pack:win                      # Windows 安装包（x64）
+pnpm run pack:win                      # Windows 安装包（x64）→ dist-desktop/
 pnpm run pack:mac                      # macOS dmg（x64 + arm64）
 ```
 
-> 本仓库环境无法下载 Electron 二进制，所以**桌面外壳已配置但未在此环境构建**；
-> 方式 A 已完整验证可用。
+> **Electron 二进制下载失败**（国内网络常见）时，`pnpm install` 会停在
+> `electron` 的 postinstall，`node_modules/electron/dist` 里没有 `electron.exe`。
+> 设镜像后重装即可：
+>
+> ```bash
+> # PowerShell
+> $env:ELECTRON_MIRROR = "https://npmmirror.com/mirrors/electron/"
+> pnpm rebuild electron      # 或删掉 node_modules/electron 后 pnpm install
+> ```
+>
+> `pnpm run pack:win` 之前请确认 `node_modules/electron/dist/electron.exe` 存在，
+> 否则 electron-builder 会报「cannot find electron」。
 
 #### 图标
 

@@ -4,10 +4,10 @@
   "private": true,
   "description": "知乎文集工作台：把 zhihu-spyder 技能包成带 GUI 的本地工具（抓取 / 分类 / 排序 / 成书）",
   "type": "module",
-  "packageManager": "pnpm@10.18.3",
+  "packageManager": "pnpm@12.26.0",
   "engines": {
     "node": ">=20.11",
-    "pnpm": ">=9"
+    "pnpm": ">=12"
   },
   "bin": {
     "zhihu-studio": "dist/host/main.js"
@@ -29,6 +29,8 @@
   },
   "devDependencies": {
     "@types/node": "^22.10.2",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
     "typescript": "^5.7.2"
   }
 }

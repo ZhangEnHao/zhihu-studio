@@ -19,6 +19,9 @@ directories:
 files:
   - dist/**/*
   - packs/**/*
+  # 桌面入口：下面 extraMetadata.main 指向它，漏了这一行打出来的 app 会起不来
+  # （electron-builder 不会自动收集 main 字段指向的文件）
+  - desktop/main.cjs
   - package.json
   - '!**/*.map'
   - '!**/__pycache__/**'
