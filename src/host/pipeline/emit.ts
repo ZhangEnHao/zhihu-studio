@@ -17,6 +17,7 @@ import { buildEpubBuffer, checkEpubBuffer, type EpubImage } from '../book/epub.j
 import { ensureDir, writeBufferAtomic, writeTextAtomic } from '../util/fsx.js';
 import { buildFilename, formatBytes, numberSuffix, sanitizeComponent } from '../util/text.js';
 import type { WorkspaceStore } from '../workspace/store.js';
+import { AVATAR_FILE, COVER_FILE } from '../workspace/store.js';
 import type { ScopedLogger } from '../logbus.js';
 import { planVolumes, type VolumePlan } from './volumes.js';
 
@@ -79,7 +80,10 @@ function mediaTypeForFile(file: string): string {
 async function loadImages(store: WorkspaceStore, items: ItemRecord[]): Promise<EpubImage[]> {
   const wanted = new Set<string>();
   for (const item of items) for (const image of item.images ?? []) if (image.file) wanted.add(image.file);
-  if (await store.assetExists('avatar.jpg')) wanted.add('avatar.jpg');
+  // 头像与封面图是常驻资源：正文里没有 <img> 引用它们，但 EPUB 的封面要用
+  for (const file of [AVATAR_FILE, COVER_FILE]) {
+    if (await store.assetExists(file)) wanted.add(file);
+  }
 
   const out: EpubImage[] = [];
   await Promise.all(
@@ -104,7 +108,9 @@ export async function emitText(run: EmitRun): Promise<EmitTextResult> {
   const { store, task, topics, itemsById, logger } = run;
   const plans = planVolumes(topics, itemsById, task.volumeLimit);
   const allItems = [...itemsById.values()];
-  const images = run.keepImages ? await loadImages(store, allItems) : [];
+  // 图片字节：正文图片只在保留图片时装载；头像与封面图是常驻资源，任何时候都要装
+  // （早前无图模式下一并跳过了，导致封面页的头像成了破图、封面图也进不了书）
+  const images = await loadImages(store, run.keepImages ? allItems : []);
   const imageByFile = new Map(images.map((image) => [image.file, image]));
   const dataUrls = new Map<string, { dataUrl: string }>();
   for (const [file, image] of imageByFile) {
@@ -223,13 +229,15 @@ export async function emitEpub(ctx: EmitContext): Promise<EmitEpubResult> {
   const warnings: string[] = [];
   const epubPaths: string[] = [];
   let bytes = 0;
-  const hasAvatar = ctx.imageByFile.has('avatar.jpg');
+  const hasAvatar = ctx.imageByFile.has(AVATAR_FILE);
+  const hasCover = ctx.imageByFile.has(COVER_FILE);
 
   for (const volume of ctx.volumes) {
     const buffer = buildEpubBuffer({
       ctx: volume.renderCtx,
       images: ctx.images,
       hasAvatar,
+      hasCover,
     });
     const check = checkEpubBuffer(buffer);
     if (!check.ok) {

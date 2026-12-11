@@ -28,6 +28,18 @@ let views: {
   api: typeof import('../web/api.js');
 };
 const toasts: string[] = [];
+/** 记下所有写请求体，用来断言界面到底提交了什么（保存链接的回归就靠它）。 */
+const posted: Array<{ key: string; body: unknown }> = [];
+
+const recognizedProfile = {
+  token: 'solana',
+  screenName: 'Solana',
+  profileUrl: 'https://www.zhihu.com/people/solana',
+  answersCount: 12,
+  articlesCount: 3,
+  pinsCount: 1,
+  followersCount: 100,
+};
 
 /** 把状态对象喂给视图（视图只读 state，不需要 store 的方法）。 */
 let snapshot: unknown;
@@ -176,10 +188,18 @@ before(async () => {
   stub.document.registerMountPoint('toast-root');
 
   const globalAny = globalThis as unknown as Record<string, unknown>;
-  globalAny.fetch = async (url: string, init?: { method?: string }) => {
+  globalAny.fetch = async (url: string, init?: { method?: string; body?: string }) => {
     const method = init?.method ?? 'GET';
     const key = `${method} ${String(url).split('?')[0] ?? ''}`;
-    const data = responses[key];
+    const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : undefined;
+    if (body !== undefined) posted.push({ key, body });
+
+    // 动态路径（任务 id 是随机的）在这里按前缀兜住
+    let data = responses[key];
+    if (data === undefined && /^POST \/api\/tasks\/[^/]+\/recognize$/.test(key)) data = recognizedProfile;
+    if (data === undefined && /^POST \/api\/tasks\/[^/]+\/preview$/.test(key)) data = { items: [], kinds: {} };
+    if (data === undefined && key === 'POST /api/tasks') data = body;
+
     return {
       ok: true,
       status: 200,
@@ -249,6 +269,80 @@ test('任务视图：点「编辑」会打开配置面板', async () => {
   await sleep(5);
   assert.ok(element.querySelectorAll('input').length >= 5, '配置面板应有输入框');
   assert.ok(element.querySelectorAll('select').length >= 2);
+});
+
+/** 打开「新建任务」并返回编辑卡（第二张 card）。 */
+function openNewTask(root: StubElement): StubElement {
+  const newButton = root.querySelectorAll('button').find((button) => button.textContent === '新建任务');
+  assert.ok(newButton, '应有新建任务按钮');
+  newButton.fire('click');
+  const cards = root.querySelectorAll('.card');
+  const editor = cards[1];
+  assert.ok(editor, '应有编辑卡');
+  return editor;
+}
+
+test('任务视图：新建任务里填的链接会被保存（回归：识别链接报「请先填写知乎链接或昵称」）', async () => {
+  const view = views.tasks.mountTasksView(ctx as never);
+  const element = asElement(view.root);
+  view.update((store as unknown as { state: never }).state);
+  const editor = openNewTask(element);
+
+  const targetInput = editor.querySelector('[data-field="target"]');
+  assert.ok(targetInput, '应有目标输入框');
+  const target = 'https://www.zhihu.com/people/4-73-85-48-9';
+  // 模拟用户手输：只改 value 并派发 input，视图不会因此重渲染（这正是原来丢链接的场景）
+  (targetInput as unknown as { value: string }).value = target;
+  targetInput.fire('input');
+
+  posted.length = 0;
+  const saveButton = editor.querySelectorAll('button').find((button) => button.textContent === '保存');
+  assert.ok(saveButton, '应有保存按钮');
+  saveButton.fire('click');
+  await sleep(20);
+
+  const saved = posted.find((entry) => entry.key === 'POST /api/tasks');
+  assert.ok(saved, '应该发出保存请求');
+  const payload = saved.body as { target: string; imageMode: string; kinds: string[] };
+  assert.equal(payload.target, target, '保存的应该是输入框里刚填的链接');
+  assert.equal(payload.imageMode, 'original', '图片质量默认原图');
+  assert.deepEqual(payload.kinds, ['answer', 'article'], '默认内容类型 = 回答 + 文章（文集）');
+});
+
+test('任务视图：识别链接后书名按「昵称的知乎文集」自动填充', async () => {
+  const view = views.tasks.mountTasksView(ctx as never);
+  const element = asElement(view.root);
+  view.update((store as unknown as { state: never }).state);
+  const editor = openNewTask(element);
+
+  const targetInput = editor.querySelector('[data-field="target"]');
+  assert.ok(targetInput);
+  (targetInput as unknown as { value: string }).value = 'Solana';
+  targetInput.fire('input');
+
+  // 编辑卡里的识别按钮（列表行上还有同名的按钮，这里只在编辑卡里找）
+  const recognizeButton = editor
+    .querySelectorAll('button')
+    .find((button) => button.textContent === '识别链接');
+  assert.ok(recognizeButton, '编辑器里应有识别链接按钮');
+  recognizeButton.fire('click');
+  await sleep(20);
+
+  const editorAfter = element.querySelectorAll('.card')[1] as StubElement;
+  const nameInput = editorAfter.querySelector('[data-field="name"]');
+  assert.ok(nameInput, '应有书名输入框');
+  assert.equal(nameInput.getAttribute('value'), 'Solana的知乎文集', '书名默认 = 昵称 + 的知乎 + 文集');
+
+  // 切到「只抓回答」后，书名默认值应跟着变成「回答合集」
+  const typeSelect = editorAfter.querySelector('[data-field="contentType"]');
+  assert.ok(typeSelect, '应有内容类型选择器');
+  (typeSelect as unknown as { value: string }).value = 'answer';
+  typeSelect.fire('change');
+  await sleep(10);
+
+  const editorTyped = element.querySelectorAll('.card')[1] as StubElement;
+  const nameAfter = editorTyped.querySelector('[data-field="name"]');
+  assert.equal(nameAfter?.getAttribute('value'), 'Solana的知乎回答合集');
 });
 
 test('日志视图：控制台渲染 + 过滤 + 清空', async () => {

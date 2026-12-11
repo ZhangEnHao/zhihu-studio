@@ -3,10 +3,11 @@
  * `--sort likes|time` 与 `--flat`）。
  */
 import type { ItemRecord, RankRow, SortRule } from '../../shared/contracts.js';
+import { DEFAULT_SORT } from '../../shared/contracts.js';
 import { stripExternalImages } from './markdown.js';
 import type { TopicDraft } from './classify.js';
 
-export const DEFAULT_SORT: SortRule[] = [{ field: 'voteup', direction: 'desc' }];
+export { DEFAULT_SORT };
 
 export function describeSort(rules: SortRule[]): string {
   const labels: Record<string, string> = {
@@ -51,7 +52,35 @@ export function makeComparator(rules: SortRule[]): (a: ItemRecord, b: ItemRecord
   };
 }
 
-/** 主题内排序，并把主题按「系列优先 + 篇数降序」重排编号。 */
+/**
+ * 主题的「呈现次序」：先实践类、再理论类、其他垫底。
+ *
+ * 理由：读者拿起一本集子，多半先想知道「怎么干活、怎么挣到钱」，
+ * 再看「怎么想、怎么看世界」，剩下不好归类的（其他）放最后当附录，
+ * 免得它占着卷首的位置却什么都没说。系列专题（同一系列的多篇）永远最前，
+ * 因为它是一个整体，拆开或后置都会破坏阅读连续性。
+ */
+const PRACTICAL_KEYWORDS = [
+  '副业', '赚钱', '投资', '财经', '职场', '成长', '科技', '互联网', '编程', '技术',
+  '效率', '工具', '商业', '运营', '创业', '理财', '求职', '面试', '技能', '产品',
+  '教育', '学习', '健康', '法律', '维权', '实用', '方法', '攻略', '指南',
+];
+const THEORY_KEYWORDS = [
+  '思想', '哲学', '人文', '历史', '心理', '认知', '思维', '观念', '文化', '社会',
+  '时事', '情感', '生活', '文学', '艺术', '理论', '读书', '原理', '本质', '人性',
+  '影视', '娱乐', '电影', '音乐', '游戏',
+];
+
+/** 主题名 → 呈现分组：0 实践、1 理论、2 其他。 */
+export function topicGroup(name: string): 0 | 1 | 2 {
+  const text = (name ?? '').toLowerCase();
+  if (!text.trim()) return 2;
+  if (PRACTICAL_KEYWORDS.some((word) => text.includes(word))) return 0;
+  if (THEORY_KEYWORDS.some((word) => text.includes(word))) return 1;
+  return 2;
+}
+
+/** 主题内排序，并把主题按「系列优先 → 实践类 → 理论类 → 其他 → 篇数降序」重排编号。 */
 export function sortTopics(
   topics: TopicDraft[],
   itemsById: Map<string, ItemRecord>,
@@ -66,7 +95,12 @@ export function sortTopics(
       .map((item) => String(item.id));
   }
   topics.sort((a, b) => {
+    // 1. 系列专题永远最前：它是一整组，后置会打断阅读
     if ((a.kind === 'series') !== (b.kind === 'series')) return a.kind === 'series' ? -1 : 1;
+    // 2. 实践类 → 理论类 → 其他（其他必须垫底）
+    const groupDiff = topicGroup(a.name) - topicGroup(b.name);
+    if (groupDiff !== 0) return groupDiff;
+    // 3. 同组内篇数多的靠前
     if (a.items.length !== b.items.length) return b.items.length - a.items.length;
     return a.name.localeCompare(b.name);
   });

@@ -1,5 +1,17 @@
 /** 任务管理页：填链接 → 识别 → 配参数 → 开始抓取。 */
 import type { AuthorProfile, ItemRef, SortField, TaskConfig } from '../../shared/contracts.js';
+import { DEFAULT_SORT } from '../../shared/contracts.js';
+import {
+  CONTENT_TYPES,
+  PENDING_CONTENT_TYPES,
+  contentTypeId,
+  contentTypeKinds,
+  contentTypeLabel,
+  contentTypeSuffix,
+  defaultBookTitle,
+  kindLabel,
+  normalizeBookName,
+} from '../../shared/naming.js';
 import { api } from '../api.js';
 import { clear, el, fmtNumber, fmtTime, on } from '../dom.js';
 import type { AppState } from '../store.js';
@@ -20,6 +32,8 @@ export function mountTasksView(ctx: ViewContext): ViewInstance {
   let preview: ItemRef[] | null = null;
   let signature = '';
   let busy = false;
+  /** 书名是否被用户手改过：改过就不再被「昵称 + 内容类型」的默认值覆盖。 */
+  let nameTouched = false;
 
   const listCard = el('div', { class: 'card' });
   const editorCard = el('div', { class: 'card' });
@@ -74,6 +88,7 @@ export function mountTasksView(ctx: ViewContext): ViewInstance {
         draft = blankTask();
         profile = null;
         preview = null;
+        nameTouched = false;
         signature = '';
         render({ ...state });
       }),
@@ -178,9 +193,9 @@ export function mountTasksView(ctx: ViewContext): ViewInstance {
         el(
           'div',
           { class: 'title' },
-          task.name || `${task.target} 的文集`,
+          normalizeBookName(task.name) || `未命名（${contentTypeLabel(task.kinds)}）`,
           statusChip,
-          el('span', { class: 'chip' }, task.kinds.map((kind) => (kind === 'answer' ? '回答' : '文章')).join('+')),
+          el('span', { class: 'chip' }, contentTypeLabel(task.kinds)),
           task.withComments ? el('span', { class: 'chip accent' }, '含评论') : null,
           task.flat ? el('span', { class: 'chip' }, '平铺') : null,
           task.offline ? el('span', { class: 'chip warn' }, '离线') : null,
@@ -202,9 +217,36 @@ export function mountTasksView(ctx: ViewContext): ViewInstance {
     draft = { ...task };
     profile = null;
     preview = null;
+    nameTouched = Boolean(normalizeBookName(task.name));
     signature = '';
     const state = currentState();
     if (state) render(state);
+  }
+
+  /**
+   * 编辑期的实时值。
+   *
+   * 输入框的 input 事件只改 draft、不重渲染（重渲染会把正在输入的光标顶掉），
+   * 所以**任何点击动作都必须读这里的值**；早前「保存」读的是渲染那一刻的旧对象，
+   * 结果链接没存进任务，点「识别链接」就报「请先填写知乎链接或昵称」。
+   */
+  function live(): TaskConfig | null {
+    return draft;
+  }
+
+  /** 书名没被手改过时，按「昵称 + 内容类型」填默认值。 */
+  function withAutoName(next: TaskConfig): TaskConfig {
+    if (nameTouched) return next;
+    const nickname = profile?.screenName?.trim();
+    if (!nickname) return next;
+    return { ...next, name: defaultBookTitle(nickname, next.kinds) };
+  }
+
+  /** 识别链接用哪个目标：优先用编辑框里刚填的（可能还没保存）。 */
+  function targetOf(task: TaskConfig): string {
+    const current = live();
+    if (current && current.id === task.id) return (current.target ?? '').trim();
+    return (task.target ?? '').trim();
   }
 
   function currentState(): AppState | null {
@@ -220,8 +262,10 @@ export function mountTasksView(ctx: ViewContext): ViewInstance {
       return;
     }
     const task = draft;
+    /** 当前编辑值（含输入框里还没保存的改动）。 */
+    const base = (): TaskConfig => draft ?? task;
     const set = (patch: Partial<TaskConfig>): void => {
-      draft = { ...task, ...patch };
+      draft = withAutoName({ ...base(), ...patch });
       signature = '';
       render(state);
     };
@@ -229,20 +273,30 @@ export function mountTasksView(ctx: ViewContext): ViewInstance {
     const head = el(
       'div',
       { class: 'card-head' },
-      el('h2', {}, task.id.startsWith('task-') && !task.target ? '新建任务' : '任务配置'),
+      el('h2', {}, task.id.startsWith('task-') && !base().target ? '新建任务' : '任务配置'),
+      el('span', { class: 'chip accent' }, contentTypeLabel(base().kinds)),
       el('div', { class: 'spacer' }),
+      buildButton('识别链接', '', async () => {
+        await doRecognize(base());
+      }),
       buildButton('保存', 'primary', async () => {
         try {
-          const saved = await api.saveTask(task);
+          // 必须用 base()：输入框只改 draft 不重渲染，这里的 task 是渲染那一刻的旧值
+          const saved = await api.saveTask(base());
           draft = saved;
+          nameTouched = Boolean(normalizeBookName(saved.name));
+          signature = '';
           ctx.toast('任务已保存', 'info');
           await ctx.refresh();
+          const next = currentState();
+          if (next) render(next);
         } catch (error) {
           ctx.toast((error as Error).message, 'error');
         }
       }),
       buildButton('取消', '', () => {
         draft = null;
+        nameTouched = false;
         signature = '';
         render(state);
       }),
@@ -250,39 +304,53 @@ export function mountTasksView(ctx: ViewContext): ViewInstance {
 
     const targetInput = el('input', {
       class: 'input',
-      value: task.target,
+      value: base().target,
       placeholder: 'https://www.zhihu.com/people/xxx 或 url_token / 昵称',
+      'data-field': 'target',
     });
     on(targetInput, 'input', () => {
-      draft = { ...task, target: targetInput.value };
+      draft = { ...base(), target: targetInput.value };
       signature = '';
     });
 
-    const nameInput = el('input', { class: 'input', value: task.name ?? '', placeholder: '留空 = 「昵称知乎文集」' });
+    const nameInput = el('input', {
+      class: 'input',
+      value: base().name ?? '',
+      placeholder: defaultBookTitle(profile?.screenName ?? '昵称', base().kinds),
+      'data-field': 'name',
+    });
     on(nameInput, 'input', () => {
-      draft = { ...task, name: nameInput.value };
+      // 手改过就尊重用户输入；清空则回到默认规则
+      nameTouched = nameInput.value.trim().length > 0;
+      draft = { ...base(), name: nameInput.value };
       signature = '';
     });
 
-    const authorInput = el('input', { class: 'input', value: task.authorName ?? '', placeholder: '默认取昵称' });
+    const authorInput = el('input', {
+      class: 'input',
+      value: base().authorName ?? '',
+      placeholder: '默认取昵称',
+      'data-field': 'author',
+    });
     on(authorInput, 'input', () => {
-      draft = { ...task, authorName: authorInput.value };
+      draft = { ...base(), authorName: authorInput.value };
       signature = '';
     });
 
-    const kindAnswers = checkbox('抓回答', task.kinds.includes('answer'), (checked) => {
-      const kinds = new Set(task.kinds);
-      if (checked) kinds.add('answer');
-      else kinds.delete('answer');
-      if (!kinds.size) kinds.add('answer');
-      set({ kinds: [...kinds] as TaskConfig['kinds'] });
-    });
-    const kindArticles = checkbox('抓专栏文章', task.kinds.includes('article'), (checked) => {
-      const kinds = new Set(task.kinds);
-      if (checked) kinds.add('article');
-      else kinds.delete('article');
-      if (!kinds.size) kinds.add('answer');
-      set({ kinds: [...kinds] as TaskConfig['kinds'] });
+    // 内容类型：对齐 zhihuhelp 的任务类型叫法（回答 / 文章 / 混合）
+    const typeSelect = el(
+      'select',
+      { class: 'select sm', 'data-field': 'contentType' },
+      ...CONTENT_TYPES.map((option) =>
+        el(
+          'option',
+          { value: option.id, selected: option.id === contentTypeId(base().kinds) },
+          `${option.label}（${option.taskType}）`,
+        ),
+      ),
+    );
+    on(typeSelect, 'change', () => {
+      set({ kinds: contentTypeKinds(typeSelect.value) as TaskConfig['kinds'] });
     });
 
     // ---------- 排序规则
@@ -294,7 +362,7 @@ export function mountTasksView(ctx: ViewContext): ViewInstance {
         ...SORT_FIELDS.map((field) => el('option', { value: field.value, selected: field.value === rule.field }, field.label)),
       );
       on(fieldSelect, 'change', () => {
-        const next = [...task.sort];
+        const next = [...base().sort];
         next[index] = { ...rule, field: fieldSelect.value as SortField };
         set({ sort: next });
       });
@@ -305,7 +373,7 @@ export function mountTasksView(ctx: ViewContext): ViewInstance {
         el('option', { value: 'asc', selected: rule.direction === 'asc' }, '升序'),
       );
       on(directionSelect, 'change', () => {
-        const next = [...task.sort];
+        const next = [...base().sort];
         next[index] = { ...rule, direction: directionSelect.value as 'asc' | 'desc' };
         set({ sort: next });
       });
@@ -316,14 +384,14 @@ export function mountTasksView(ctx: ViewContext): ViewInstance {
           fieldSelect,
           directionSelect,
           buildButton('×', 'xs', () => {
-            const next = task.sort.filter((_, position) => position !== index);
+            const next = base().sort.filter((_, position) => position !== index);
             set({ sort: next.length ? next : [{ field: 'voteup', direction: 'desc' }] });
           }),
         ),
       );
     });
     sortRows.append(
-      buildButton('+ 规则', 'xs', () => set({ sort: [...task.sort, { field: 'createdAt', direction: 'desc' }] })),
+      buildButton('+ 规则', 'xs', () => set({ sort: [...base().sort, { field: 'createdAt', direction: 'desc' }] })),
     );
 
     const numberField = (
@@ -351,10 +419,10 @@ export function mountTasksView(ctx: ViewContext): ViewInstance {
 
     const imageModeSelect = el(
       'select',
-      { class: 'select sm' },
-      el('option', { value: 'hd', selected: task.imageMode === 'hd' }, '高清'),
-      el('option', { value: 'original', selected: task.imageMode === 'original' }, '原图'),
-      el('option', { value: 'none', selected: task.imageMode === 'none' }, '无图'),
+      { class: 'select sm', 'data-field': 'imageMode' },
+      el('option', { value: 'original', selected: base().imageMode === 'original' }, '原图（默认）'),
+      el('option', { value: 'hd', selected: base().imageMode === 'hd' }, '高清'),
+      el('option', { value: 'none', selected: base().imageMode === 'none' }, '无图'),
     );
     on(imageModeSelect, 'change', () => set({ imageMode: imageModeSelect.value as TaskConfig['imageMode'] }));
 
@@ -372,7 +440,13 @@ export function mountTasksView(ctx: ViewContext): ViewInstance {
         'div',
         { class: 'grid-2' },
         el('div', { class: 'field' }, el('label', {}, '目标（链接 / url_token / 昵称）'), targetInput),
-        el('div', { class: 'field' }, el('label', {}, '书名'), nameInput),
+        el(
+          'div',
+          { class: 'field' },
+          el('label', {}, '书名'),
+          nameInput,
+          el('span', { class: 'hint' }, `识别到昵称后自动填「${defaultBookTitle('昵称', base().kinds)}」，手改后不再覆盖`),
+        ),
       ),
       el(
         'div',
@@ -381,8 +455,15 @@ export function mountTasksView(ctx: ViewContext): ViewInstance {
         el(
           'div',
           { class: 'field' },
-          el('label', {}, '内容类型'),
-          el('div', { class: 'row' }, kindAnswers, kindArticles),
+          el('label', {}, '内容类型（对齐知乎助手任务类型）'),
+          typeSelect,
+          el(
+            'span',
+            { class: 'hint' },
+            `书名后缀：${contentTypeSuffix(base().kinds)}；暂未支持：${PENDING_CONTENT_TYPES.map(
+              (item) => item.label,
+            ).join('、')}`,
+          ),
         ),
         el('div', { class: 'field' }, el('label', {}, '图片'), imageModeSelect),
       ),
@@ -489,11 +570,22 @@ export function mountTasksView(ctx: ViewContext): ViewInstance {
   }
 
   async function doRecognize(task: TaskConfig): Promise<void> {
+    const target = targetOf(task);
+    if (!target) {
+      ctx.toast('先填知乎链接或昵称，再点「识别链接」', 'warn');
+      return;
+    }
     busy = true;
     try {
-      const result = await api.recognize(task.id, task.target);
+      const result = await api.recognize(task.id, target);
       profile = result;
-      ctx.toast(`识别到作者：${result.screenName}`, 'info');
+      // 识别到昵称后按「昵称 + 内容类型」补默认书名（手改过的不动）
+      if (draft) draft = withAutoName(draft);
+      const bookName = normalizeBookName(draft?.name);
+      ctx.toast(
+        bookName ? `识别到作者：${result.screenName}（书名：${bookName}）` : `识别到作者：${result.screenName}`,
+        'info',
+      );
     } catch (error) {
       ctx.toast(`识别失败：${(error as Error).message}`, 'error');
     } finally {
@@ -510,7 +602,7 @@ export function mountTasksView(ctx: ViewContext): ViewInstance {
       const result = await api.preview(task.id);
       preview = result.items;
       const counts = Object.entries(result.kinds)
-        .map(([kind, count]) => `${kind === 'answer' ? '回答' : '文章'} ${count}`)
+        .map(([kind, count]) => `${kindLabel(kind)} ${count}`)
         .join(' / ');
       ctx.toast(`清单：${result.items.length} 条（${counts}）`, 'info');
     } catch (error) {
@@ -542,7 +634,8 @@ function blankTask(): TaskConfig {
     name: '',
     authorName: '',
     kinds: ['answer', 'article'],
-    sort: [{ field: 'voteup', direction: 'desc' }],
+    // 与宿主共用一份默认排序：评论数降序 → 点赞降序
+    sort: DEFAULT_SORT.map((rule) => ({ ...rule })),
     flat: false,
     top: null,
     maxPages: null,
@@ -554,7 +647,8 @@ function blankTask(): TaskConfig {
     commentScan: 100,
     commentTop: 50,
     commentReplies: 10,
-    imageMode: 'hd',
+    /** 默认原图（不压缩、不降分辨率）。 */
+    imageMode: 'original',
     useTaxonomy: false,
     taxonomyPath: null,
     incremental: true,

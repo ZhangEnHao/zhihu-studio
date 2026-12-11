@@ -19,6 +19,15 @@ test('标题 / 分隔线 / 段落内换行', () => {
   assert.equal(checkXmlBalance(html), null);
 });
 
+test('headingBase：篇页里正文小节下沉一级（## → h3，### → h4）', () => {
+  const html = renderMarkdown('## 小节\n\n### 细目\n\n正文', { headingBase: 1 });
+  assert.match(html, /<h3>小节<\/h3>/);
+  assert.match(html, /<h4>细目<\/h4>/);
+  // 再深的也不会超过 h6
+  const deep = renderMarkdown('###### 六级', { headingBase: 5 });
+  assert.match(deep, /<h6>六级<\/h6>/);
+});
+
 test('强调 / 行内代码 / 链接 / 图片', () => {
   const html = renderMarkdown('**粗** *斜* `code` [文字](https://a.com/?x=1&y=2) ![图](https://b.com/c.png)');
   assert.match(html, /<strong>粗<\/strong>/);

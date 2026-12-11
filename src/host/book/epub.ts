@@ -4,6 +4,8 @@
  *
  * 打完立刻自检（结构 + XML 良构），有问题在界面里以 warning 展示，而不是等用户导入阅读器才发现。
  */
+import path from 'node:path';
+
 import type { BookMeta, ItemRecord } from '../../shared/contracts.js';
 import { ZipWriter, readZip } from './zip.js';
 import type { RenderContext, RenderContext as Ctx } from './render.js';
@@ -15,7 +17,6 @@ import {
   ncxXml,
   opfXml,
   prefaceXhtml,
-  sectionXhtml,
   stylesheet,
   xhtmlDocument,
 } from './render.js';
@@ -31,6 +32,8 @@ export interface EpubOptions {
   ctx: RenderContext;
   images: EpubImage[];
   hasAvatar: boolean;
+  /** 工作区里有没有合成好的封面图（`_assets/cover.jpg`）。 */
+  hasCover: boolean;
   identifier?: string;
 }
 
@@ -75,32 +78,41 @@ export function buildEpubBuffer(options: EpubOptions): Buffer {
   };
 
   addDoc('000-preface.xhtml', prefaceXhtml(ctx));
-  ctx.topics.forEach((topic, index) => {
-    addDoc(`sec-${String(index + 1).padStart(2, '0')}.xhtml`, sectionXhtml(topic, ctx.itemsById, (id) => docHrefOf(topic, id)));
-  });
   for (const topic of ctx.topics) {
-    for (const id of topic.items) {
+    // 分类标题不单独占页：它打在该分类第一篇的开头（见 articleXhtml 的 sectionName）
+    for (const [index, id] of topic.items.entries()) {
       const item = ctx.itemsById.get(id) as ItemRecord | undefined;
       if (!item) continue;
       addDoc(
         docHrefOf(topic, id),
-        articleXhtml(item, { keepImages: ctx.keepImages, imagePrefix: '../images/' }),
+        articleXhtml(item, {
+          keepImages: ctx.keepImages,
+          imagePrefix: '../images/',
+          sectionName: index === 0 ? topic.name : undefined,
+        }),
       );
     }
   }
 
-  // 只把真正被引用到的图片塞进书里
+  // 只把真正被引用到的图片塞进书里（头像与封面图是常驻资源）
   const referenced = new Set<string>();
   for (const item of ctx.itemsById.values()) {
     for (const image of item.images ?? []) if (image.file) referenced.add(image.file);
   }
-  const images = options.images.filter((image) => referenced.has(image.file) || image.file === 'avatar.jpg');
+  const images = options.images.filter(
+    (image) => referenced.has(image.file) || image.file === 'avatar.jpg' || image.file === 'cover.jpg',
+  );
   for (const image of images) {
     zip.add({ name: `OEBPS/images/${image.file}`, data: image.bytes, store: true });
   }
 
+  const coverImage = images.find((image) => image.file === 'cover.jpg');
+
   zip.add({ name: 'OEBPS/style.css', data: stylesheet() });
-  zip.add({ name: 'OEBPS/cover.xhtml', data: coverXhtml(ctx, options.hasAvatar) });
+  zip.add({
+    name: 'OEBPS/cover.xhtml',
+    data: coverXhtml(ctx, { hasAvatar: options.hasAvatar, hasCoverImage: Boolean(coverImage) }),
+  });
   zip.add({ name: 'OEBPS/nav.xhtml', data: navXhtml(ctx, docHrefOf) });
   zip.add({ name: 'OEBPS/toc.ncx', data: ncxXml(ctx, identifier, docHrefOf) });
   zip.add({
@@ -110,6 +122,7 @@ export function buildEpubBuffer(options: EpubOptions): Buffer {
       modifiedIso,
       docs,
       coverHref: 'cover.xhtml',
+      coverImage: coverImage ? { file: coverImage.file, mediaType: coverImage.mediaType } : undefined,
       images: images.map((image) => ({ file: image.file, mediaType: image.mediaType })),
     }),
   });
@@ -161,6 +174,14 @@ export function checkEpubBuffer(buffer: Buffer): EpubCheckResult {
     for (const idref of [...text.matchAll(/<itemref\s+idref="([^"]+)"/g)].map((match) => match[1] as string)) {
       if (!ids.has(idref)) problems.push(`spine 引用了不存在的 id: ${idref}`);
     }
+    // 声明了封面图，就必须真有这张图，且封面页是阅读顺序首位（否则阅读器不认这书有封面）
+    if (text.includes('properties="cover-image"')) {
+      const coverItem = /<item id="([^"]+)" href="([^"]+)"[^>]*properties="cover-image"/.exec(text);
+      if (!coverItem) problems.push('cover-image 条目格式不对');
+      else if (!names.includes(`OEBPS/${coverItem[2]}`)) problems.push(`封面图缺失: ${coverItem[2]}`);
+      const firstSpine = /<spine[^>]*>\s*<itemref idref="([^"]+)"/.exec(text);
+      if (!firstSpine || firstSpine[1] !== 'cover') problems.push('封面页不是 spine 的第一项');
+    }
   }
 
   let imageCount = 0;
@@ -171,6 +192,26 @@ export function checkEpubBuffer(buffer: Buffer): EpubCheckResult {
       if (problem) problems.push(`${entry.name} 不是良构 XML：${problem}`);
     }
   }
+
+  // 页内引用必须真的落在包里：封面页曾经把 `images/cover.jpg` 写成 `../images/cover.jpg`
+  // （它在 OEBPS 根下，不在 text/ 里），结果整页破图——这条检查就是为了逮住这类「差一层」的错。
+  const known = new Set(names);
+  for (const entry of entries) {
+    if (!/^OEBPS\/.*\.xhtml$/.test(entry.name)) continue;
+    const html = entry.data.toString('utf8');
+    const baseDir = entry.name.slice(0, entry.name.lastIndexOf('/'));
+    for (const match of html.matchAll(/(?:src|href)="([^"]+)"/g)) {
+      const raw = match[1] as string;
+      if (!raw || /^(?:[a-z]+:|\/\/|#|data:)/i.test(raw)) continue; // 外链、锚点、data URI 跳过
+      const target = path.posix.normalize(path.posix.join(baseDir, raw.split('#')[0] as string));
+      if (target.startsWith('..')) {
+        problems.push(`${entry.name} 引用了包外路径: ${raw}`);
+        continue;
+      }
+      if (!known.has(target)) problems.push(`${entry.name} 的引用在包里不存在: ${raw}（解析为 ${target}）`);
+    }
+  }
+
   // 「无图模式」的书本来就没有图片，这不算缺陷（早先误报过，导致无图任务被标成「部分完成」）
   void imageCount;
   return { ok: problems.length === 0, problems };

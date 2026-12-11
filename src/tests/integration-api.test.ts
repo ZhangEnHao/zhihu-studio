@@ -77,6 +77,11 @@ test('HTTP API 全流程：信息 → 任务 → 运行 → 数据 → 产物 �
     const jsResponse = await realFetch(`${base}/main.js`);
     assert.equal(jsResponse.status, 200);
     assert.match(jsResponse.headers.get('content-type') ?? '', /javascript/);
+    // 前端与流水线共用的命名规则（dist/shared）挂在 /shared/ 下，必须能取到
+    const sharedResponse = await realFetch(`${base}/shared/naming.js`);
+    assert.equal(sharedResponse.status, 200, '/shared/ 应挂载 dist/shared');
+    assert.match(sharedResponse.headers.get('content-type') ?? '', /javascript/);
+    assert.match(await sharedResponse.text(), /defaultBookTitle/);
 
     // ---------- 设置（返回值含 requiresRestart / 路径快照）
     const saved = await call<{

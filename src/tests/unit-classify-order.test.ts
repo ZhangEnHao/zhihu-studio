@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 
 import {
@@ -6,11 +9,22 @@ import {
   buildTopics,
   classifyText,
   detectSeries,
+  loadClassifyRules,
   parseTaxonomy,
+  resetClassifyRules,
   seriesMarker,
+  topicNames,
   SERIES_TOPIC,
 } from '../host/book/classify.js';
-import { applyTopLimit, buildRanking, makeComparator, sortTopics, flatTopic } from '../host/book/order.js';
+import {
+  applyTopLimit,
+  buildRanking,
+  DEFAULT_SORT,
+  makeComparator,
+  sortTopics,
+  topicGroup,
+  flatTopic,
+} from '../host/book/order.js';
 import { dedupeItems } from '../host/book/dedupe.js';
 import type { ItemRecord } from '../shared/contracts.js';
 
@@ -42,6 +56,85 @@ test('关键词分类：命中主题', () => {
 test('关键词分类：不够门槛归「其他」', () => {
   const [topic] = classifyText('随便写写', '今天天气不错，出门走了走。');
   assert.equal(topic, '其他');
+});
+
+test('压缩「其他」：情感/口语类提问不再掉进兜底分类', () => {
+  // 这些都是真实知乎标题，过去因为词表只收书面词而整批归「其他」
+  const cases: Array<[string, string]> = [
+    ['为什么现在的女生都不太想结婚了？', '生活与情感'],
+    ['女生为什么最喜欢那种伤害她的渣男？', '生活与情感'],
+    ['对已婚男人有点上头怎么办?', '生活与情感'],
+    ['什么样的身材才是好身材？', '健康与心理'],
+    ['知乎上发布的回答会遭到限流吗？', '科技与互联网'],
+    ['2026 年央视春晚中有哪些亮点？', '影视与娱乐'],
+    ['各位都是怎么度过人生的至暗时刻的？', '生活与情感'],
+  ];
+  for (const [title, expected] of cases) {
+    const [topic] = classifyText(title, '');
+    assert.equal(topic, expected, `「${title}」应归 ${expected}，实际 ${topic}`);
+  }
+});
+
+test('压缩「其他」：泛词噪声仍然进「其他」，不被硬塞', () => {
+  // 只沾到「喜欢」「动物」这类到处都有的词，不该被强行归类
+  const [topic] = classifyText('你们最丢人的事情是什么?', '');
+  assert.equal(topic, '其他');
+});
+
+test('强信号词在标题里能压过泛词', () => {
+  // 「中年」是泛词，「情劫」是强信号：应当归情感而不是职场
+  const [topic] = classifyText('人到中年，怎么度情劫？', '');
+  assert.equal(topic, '生活与情感');
+});
+
+test('分类规则是本项目的数据文件：能加载、能覆盖、缺文件不炸', () => {
+  resetClassifyRules();
+  const rules = loadClassifyRules();
+  assert.ok(rules.topics.length >= 10, `规则里应有足够多的主题，实际 ${rules.topics.length}`);
+  assert.ok(rules.topics.some((topic) => topic.name === '生活与情感'));
+  assert.ok(rules.strongKeywords.length > 0, '应有强信号词表');
+  assert.ok(rules.minScore >= 0, '应有 minScore');
+
+  // 工作区覆盖：改名一个主题 + 新增一个主题，立即可用
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'classify-rules-'));
+  try {
+    const override = path.join(dir, '_classify_rules.json');
+    fs.writeFileSync(
+      override,
+      JSON.stringify({
+        ...rules,
+        topics: [
+          ...rules.topics.filter((topic) => topic.name !== '科技与互联网'),
+          { name: '平台机制', keywords: ['限流', '账号'] },
+        ],
+      }),
+      'utf8',
+    );
+    resetClassifyRules();
+    const custom = loadClassifyRules(override);
+    assert.ok(topicNames(custom).includes('平台机制'), '覆盖规则应生效');
+    const [topic] = classifyText('知乎上发布的回答会遭到限流吗？', '', undefined, custom);
+    assert.equal(topic, '平台机制');
+  } finally {
+    resetClassifyRules();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('默认排序：评论数降序 → 点赞降序', () => {
+  assert.deepEqual(DEFAULT_SORT, [
+    { field: 'commentCount', direction: 'desc' },
+    { field: 'voteup', direction: 'desc' },
+  ]);
+  // 评论多的排前面，即使点赞更少
+  const a = item({ id: 'a', commentCount: 50, voteup: 10 });
+  const b = item({ id: 'b', commentCount: 5, voteup: 900 });
+  const sorted = [a, b].sort(makeComparator(DEFAULT_SORT));
+  assert.deepEqual(sorted.map((entry) => entry.id), ['a', 'b'], '评论数优先');
+  // 评论数相同才看点赞
+  const c = item({ id: 'c', commentCount: 5, voteup: 100 });
+  const d = item({ id: 'd', commentCount: 5, voteup: 900 });
+  assert.deepEqual([c, d].sort(makeComparator(DEFAULT_SORT)).map((entry) => entry.id), ['d', 'c']);
 });
 
 test('系列识别：书名号重复 / 之N / （N）', () => {
@@ -122,6 +215,46 @@ test('sortTopics 给主题重新编号', () => {
   );
   assert.deepEqual(topics.map((topic) => topic.dir), ['01_甲', '02_乙']);
 });
+
+test('sortTopics：实践类在前、理论类在后、其他垫底', () => {
+  const items = new Map<string, ReturnType<typeof item>>([
+    ['1', item({ id: '1', voteup: 1 })],
+    ['2', item({ id: '2', voteup: 2 })],
+    ['3', item({ id: '3', voteup: 3 })],
+    ['4', item({ id: '4', voteup: 4 })],
+  ]);
+  const topics = sortTopics(
+    [
+      { name: '其他', dir: '01_其他', items: ['1', '2', '3', '4'], kind: 'topic' },
+      { name: '生活与情感', dir: '02_生活与情感', items: ['3'], kind: 'topic' },
+      { name: '副业与赚钱', dir: '03_副业与赚钱', items: ['4'], kind: 'topic' },
+    ],
+    items,
+    [{ field: 'voteup', direction: 'desc' }],
+  );
+  // 其他带着 4 篇也不许排前面：实践类 → 理论类 → 其他
+  assert.deepEqual(
+    topics.map((topic) => topic.name),
+    ['副业与赚钱', '生活与情感', '其他'],
+  );
+  assert.deepEqual(
+    topics.map((topic) => topic.dir),
+    ['01_副业与赚钱', '02_生活与情感', '03_其他'],
+  );
+});
+
+test('topicGroup：实践 / 理论 / 其他', () => {
+  assert.equal(topicGroup('副业与赚钱'), 0);
+  assert.equal(topicGroup('职场与成长'), 0);
+  assert.equal(topicGroup('投资与财经'), 0);
+  assert.equal(topicGroup('健康与心理'), 0, '看病/睡眠/减肥是行动类');
+  assert.equal(topicGroup('生活与情感'), 1);
+  assert.equal(topicGroup('历史与人文'), 1);
+  assert.equal(topicGroup('影视与娱乐'), 1, '文化议题不算「其他」');
+  assert.equal(topicGroup('其他'), 2);
+  assert.equal(topicGroup(''), 2);
+});
+
 
 test('buildRanking 生成全书排行', () => {
   const items = [item({ id: '1', voteup: 5, title: 'A' }), item({ id: '2', voteup: 9, title: 'B' })];

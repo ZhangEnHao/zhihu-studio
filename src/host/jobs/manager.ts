@@ -18,7 +18,7 @@ import type {
   TaskRuntime,
   TaskStatus,
 } from '../../shared/contracts.js';
-import { STAGE_ORDER, STAGE_TITLE } from '../../shared/contracts.js';
+import { DEFAULT_SORT, STAGE_ORDER, STAGE_TITLE } from '../../shared/contracts.js';
 import type { ConfigStore } from '../config.js';
 import type { EventBus } from '../events.js';
 import { LogBus, ScopedLogger } from '../logbus.js';
@@ -44,7 +44,7 @@ export function createTask(partial: Partial<TaskConfig> = {}, settings?: AppSett
     name: partial.name,
     authorName: partial.authorName,
     kinds: partial.kinds?.length ? partial.kinds : ['answer', 'article'],
-    sort: partial.sort?.length ? partial.sort : [{ field: 'voteup', direction: 'desc' }],
+    sort: partial.sort?.length ? partial.sort : DEFAULT_SORT.map((rule) => ({ ...rule })),
     flat: partial.flat ?? false,
     top: partial.top ?? null,
     maxPages: partial.maxPages ?? null,
@@ -56,7 +56,7 @@ export function createTask(partial: Partial<TaskConfig> = {}, settings?: AppSett
     commentScan: partial.commentScan ?? 100,
     commentTop: partial.commentTop ?? 50,
     commentReplies: partial.commentReplies ?? 10,
-    imageMode: partial.imageMode ?? settings?.defaultImageMode ?? 'hd',
+    imageMode: partial.imageMode ?? settings?.defaultImageMode ?? 'original',
     useTaxonomy: partial.useTaxonomy ?? false,
     taxonomyPath: partial.taxonomyPath ?? null,
     incremental: partial.incremental ?? true,

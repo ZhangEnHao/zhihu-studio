@@ -30,6 +30,8 @@ export interface FakeZhihuServer {
   baseUrl: string;
   requests: string[];
   counts: { json: number; html: number };
+  /** 模拟「作者又发了新内容」：插到列表最前面（接口按 created 排序）。 */
+  addItems: (count: number) => string[];
   close: () => Promise<void>;
 }
 
@@ -226,6 +228,25 @@ export async function startFakeZhihu(options: FakeZhihuOptions = {}): Promise<Fa
     baseUrl: serverUrl(),
     requests,
     counts,
+    /** 往「最新」那端插若干条，模拟作者刚发布的新内容（id 用 99xxxx 段，便于和旧内容区分）。 */
+    addItems: (count: number): string[] => {
+      const added: string[] = [];
+      const newest = items.length ? Math.max(...items.map((item) => item.created)) : 1600000000;
+      for (let index = 0; index < count; index += 1) {
+        const id = String(990000 + added.length + 1);
+        items.unshift({
+          id,
+          title: `最新发布第 ${added.length + 1} 篇`,
+          created: newest + (index + 1) * 3600,
+          voteup: 5,
+          comments: 1,
+          url: `https://www.zhihu.com/question/10000/answer/${id}`,
+          body: `这是新发布的正文。职场 副业 现金流。`,
+        });
+        added.push(id);
+      }
+      return added;
+    },
     close: () =>
       new Promise<void>((resolve) => {
         server.close(() => resolve());

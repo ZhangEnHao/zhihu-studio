@@ -8,7 +8,9 @@
  *   换分类规则或排版时也不需要动引擎。
  */
 import path from 'node:path';
+import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
 
 import type {
   AuthorProfile,
@@ -20,19 +22,35 @@ import type {
   TaskConfig,
 } from '../../shared/contracts.js';
 import { STAGE_TITLE } from '../../shared/contracts.js';
-import { applyTaxonomy, buildTopics, parseTaxonomy, type TopicDraft } from '../book/classify.js';
+import { contentTypeLabel, defaultBookTitle, normalizeBookName } from '../../shared/naming.js';
+import {
+  applyTaxonomy,
+  buildTopics,
+  loadClassifyRules,
+  parseTaxonomy,
+  RULES_OVERRIDE_FILE,
+  type TopicDraft,
+} from '../book/classify.js';
 import { dedupeItems } from '../book/dedupe.js';
-import { applyTopLimit, describeSort, flatTopic, makeComparator, sortTopics } from '../book/order.js';
+import { applyTopLimit, DEFAULT_SORT, describeSort, flatTopic, makeComparator, sortTopics } from '../book/order.js';
 import { emitEpub, emitText } from './emit.js';
 import { CancelledError, type BuildState, type StageDef, type StageHooks } from './registry.js';
-import { WorkspaceStore, bookRootFor, findWorkspaceByTarget, sanitizeComments } from '../workspace/store.js';
+import { WorkspaceStore, bookRootFor, findWorkspaceByTarget, sanitizeComments, AVATAR_FILE, COVER_FILE } from '../workspace/store.js';
 import { plainText, timeString } from '../util/text.js';
-import { ensureDir, readJson, writeJsonAtomic } from '../util/fsx.js';
+import { ensureDir, readJson, readJsonSync, writeJsonAtomic } from '../util/fsx.js';
+import { PROJECT_ROOT } from '../config.js';
+import { probePython } from '../engine/packs.js';
 
 // ---------------------------------------------------------------- 小工具
 function requireStore(state: BuildState): WorkspaceStore {
   if (!state.store) throw new Error('工作区尚未初始化（resolve 阶段未完成）');
   return state.store;
+}
+
+/** 封面上不要《》这类书名号（与技能一致：传进来也会被剥掉）。 */
+function stripBookMarks(text: string): string {
+  const trimmed = (text ?? '').trim();
+  return trimmed.replace(/^[《「『]+/, '').replace(/[》」』]+$/, '').trim() || trimmed;
 }
 
 function requireEngine(state: BuildState): NonNullable<BuildState['engine']> {
@@ -114,13 +132,13 @@ const configStage: StageDef = {
     const task = state.task;
     if (!task.target?.trim()) throw new Error('目标为空：请填知乎主页链接、url_token 或昵称');
     if (!task.kinds?.length) task.kinds = ['answer', 'article'];
-    if (!task.sort?.length) task.sort = [{ field: 'voteup', direction: 'desc' }];
+    if (!task.sort?.length) task.sort = DEFAULT_SORT.map((rule) => ({ ...rule }));
     if (task.commentScan <= 0) task.commentScan = 100;
     if (task.commentTop <= 0) task.commentTop = 50;
     if (task.commentReplies < 0) task.commentReplies = 10;
     ensureDir(state.outputDir);
     state.offline = Boolean(task.offline);
-    const kindLabel = task.kinds.map((kind) => (kind === 'answer' ? '回答' : '文章')).join(' + ');
+    const kindLabel = contentTypeLabel(task.kinds);
     state.logger.info(
       `任务配置：目标「${task.target}」· 抓 ${kindLabel}${task.top ? ` · 只取赞同 Top ${task.top}` : ''}${
         task.withComments ? ` · 评论区（扫 ${task.commentScan}/留 ${task.commentTop}/回复 ${task.commentReplies}）` : ' · 不抓评论'
@@ -189,10 +207,18 @@ const listStage: StageDef = {
     if (!profile) throw new Error('缺少作者资料，无法列清单');
 
     const merged: ItemRef[] = [];
+    /** 离线重排时被跳过的类型（缓存里没有），用于最后给一句人话提示。 */
+    const skippedKinds: string[] = [];
     for (const kind of task.kinds) {
       const cached = await store.loadList(kind);
       if (state.offline) {
-        if (!cached.length) throw new Error(`缓存里没有 ${kind} 列表，先用联网模式跑一次`);
+        // 离线重排版只用缓存：某个类型没抓过就跳过它，不要因此整轮失败
+        // （常见情形：只抓了回答、没抓文章，重排版照样该出书）
+        if (!cached.length) {
+          skippedKinds.push(kind);
+          state.logger.warn(`缓存里没有 ${kind} 列表，离线重排就跳过这一类`);
+          continue;
+        }
         state.logger.info(`${kind}：离线读取缓存 ${cached.length} 条`);
         merged.push(...cached);
         continue;
@@ -211,6 +237,10 @@ const listStage: StageDef = {
           maxPages: task.maxPages ?? null,
           full: task.full,
           driver: task.fetchDriver ?? state.settings.fetchDriver,
+          // 增量续爬：把「已经抓过并归档」的条目 id 告诉引擎，
+          // 一旦翻到的整页都是这些旧 id，就停下不再往后翻（只补新发布的）
+          knownIds: state.task.incremental && !task.full ? [...byId.keys()] : [],
+          stopOnKnownPage: state.task.incremental && !task.full,
         },
         {
           signal: undefined,
@@ -244,7 +274,15 @@ const listStage: StageDef = {
     const urlCount = filtered.length;
     state.logger.info(`待取正文 ${urlCount} 条（过滤后）`);
     if (!urlCount) {
+      if (state.offline && skippedKinds.length) {
+        throw new Error(
+          `离线重排：缓存里没有任何可用的清单（缺 ${skippedKinds.join('、')}），先用联网模式跑一次`,
+        );
+      }
       throw new Error('没有可归档的内容（检查时间/数量过滤条件，或确认作者是否真有内容）');
+    }
+    if (state.offline && skippedKinds.length) {
+      state.logger.info(`离线重排已跳过：${skippedKinds.join('、')}（这些类型还没抓过）`);
     }
     hooks.report('success', { done: 0, total: urlCount, message: `清单 ${urlCount} 条` });
   },
@@ -284,9 +322,11 @@ const detailStage: StageDef = {
         return cached && hasBody ? cached : null;
       }
 
+      // 增量续爬的要点：**已经归档过的正文不再重抓**。
+      // 旧实现把 incremental 理解反了（「1 小时内抓过的也要重抓」），
+      // 结果每次增量都把上百篇正文重打一遍，既慢又容易被风控。
       const keepCached = cached && hasBody && !task.force;
-      const refresh = cached && !task.force && task.incremental && cached.fetchedAt >= Date.now() - 1000 * 60 * 60;
-      if (keepCached && !refresh) {
+      if (keepCached) {
         state.stats.cached += 1;
         done += 1;
         if (index % 10 === 0 || done === total) {
@@ -512,19 +552,38 @@ const classifyStage: StageDef = {
       state.logger.info('内容集合变了，重新分类');
     }
 
-    // 3. 规则分类
-    const result = buildTopics(state.items);
+    // 3. 规则分类：规则来自项目自带的 rules/classify-rules.json，
+    //    某本书想用自己的规则就在书目录里放 _classify_rules.json 覆盖
+    const overridePath = path.join(store.root, RULES_OVERRIDE_FILE);
+    const rules = loadClassifyRules(fs.existsSync(overridePath) ? overridePath : undefined);
+    if (fs.existsSync(overridePath)) {
+      state.logger.info(`分类规则：使用本书目录里的覆盖规则（${RULES_OVERRIDE_FILE}）`);
+    }
+    const result = buildTopics(state.items, undefined, rules);
     state.topics = result.topics;
     await store.writeTopics(result.topics);
+    // 分类明细：每篇落在哪个主题、得了多少分、规则文件是哪份 —— 排查「为什么分到这里」用
     await writeJsonAtomic(
-      path.join(store.root, '_topics_prompt.json'),
-      state.items.map((item) => ({
-        id: item.id,
-        title: item.title,
-        kind: item.kind,
-        voteup: item.voteup,
-        excerpt: plainText(item.bodyMd, 200),
-      })),
+      path.join(store.root, '_topics_detail.json'),
+      {
+        rules: {
+          source: fs.existsSync(overridePath) ? RULES_OVERRIDE_FILE : 'rules/classify-rules.json',
+          version: rules.version,
+          minScore: rules.minScore,
+          titleWeight: rules.titleWeight,
+        },
+        assignments: state.items.map((item) => {
+          const hit = result.assignments.get(String(item.id));
+          return {
+            id: item.id,
+            title: item.title,
+            kind: item.kind,
+            topic: hit?.topic ?? item.topic ?? '',
+            score: hit?.score ?? 0,
+            series: hit?.series,
+          };
+        }),
+      },
       1,
     );
     state.logger.info(
@@ -551,9 +610,8 @@ const orderStage: StageDef = {
       else if (item.kind === 'article') kindCount.article += 1;
       else kindCount.other += 1;
     }
-    const bookTitle = state.task.name?.trim()
-      ? state.task.name.trim().replace(/^[《》\s]+|[《》\s]+$/g, '')
-      : `${profile?.screenName ?? '知乎用户'}知乎文集`;
+    // 书名：任务里填了就用填的；留空则按「（昵称）的知乎（回答合集 / 文章合集 / 文集）」兜底
+    const bookTitle = normalizeBookName(state.task.name) || defaultBookTitle(profile?.screenName, state.task.kinds);
 
     const meta: BookMeta = {
       bookTitle,
@@ -585,6 +643,9 @@ const orderStage: StageDef = {
     };
     state.meta = meta;
     await store.writeMeta(meta);
+    // 排序阶段才定下主题的呈现次序，这里把 _topics.json 覆写成最终顺序，
+    // 免得界面/数据页看到的主题顺序与书里的次序不一致
+    await store.writeTopics(state.topics);
     // 分类与排序都定了，此时重建索引：除重丢掉的条目消失，主题也写进索引
     store.reindex(state.items);
     await store.flushIndex();
@@ -592,34 +653,164 @@ const orderStage: StageDef = {
   },
 };
 
+/**
+ * 离线重排版时的封面合成：不走引擎协议，直接调包里那个 `cover.py`。
+ *
+ * 用的是同一份模块、同一套规格（封面合成不联网，离线没理由不画）；
+ * 引擎进程用文件 fd 启动是为了绕开管道限制，这里也一样——脚本把结果写成 JSON 文件再读。
+ */
+function renderCoverLocally(store: WorkspaceStore, state: BuildState): { width: number; height: number; style: string } | null {
+  const meta = state.meta;
+  if (!meta) return null;
+  const coverPy = path.join(PROJECT_ROOT, 'packs', 'zhihu-spyder', 'cover.py');
+  if (!fs.existsSync(coverPy)) {
+    state.logger.debug('包里没有 cover.py，离线不合成封面');
+    return null;
+  }
+  const python = probePython(state.settings.pythonPath);
+  if (!python.ok) {
+    state.logger.debug(`离线封面合成缺少 Python：${python.detail ?? ''}`);
+    return null;
+  }
+  const scriptFile = path.join(store.storeDir, 'cover-render.py');
+  const outFile = path.join(store.storeDir, 'cover-render.json');
+  const logFile = path.join(store.storeDir, 'cover-render.log');
+  const args = {
+    image: store.assetPath(AVATAR_FILE),
+    out: store.assetPath(COVER_FILE),
+    title: stripBookMarks(meta.bookTitle),
+    subtitle: meta.latestLabel || meta.archivedAt,
+    style: 'blur',
+  };
+  const script = [
+    'import json, sys',
+    `sys.path.insert(0, ${JSON.stringify(path.dirname(coverPy))})`,
+    'import cover',
+    `args = json.loads(${JSON.stringify(JSON.stringify(args))})`,
+    'info = cover.compose_cover(args["image"], args["title"], args["subtitle"], out_path=args["out"], style=args["style"])',
+    'json.dump({"width": info["size"][0], "height": info["size"][1], "style": info["style"]},',
+    `          open(${JSON.stringify(outFile)}, "w", encoding="utf-8"))`,
+  ].join('\n');
+  try {
+    fs.writeFileSync(scriptFile, script, 'utf8');
+    fs.rmSync(outFile, { force: true });
+    // stdio 走文件描述符而不是管道：受限环境（含本机沙箱）会拒绝管道子进程，且日志量不可控
+    const fd = fs.openSync(logFile, 'w');
+    let result: ReturnType<typeof spawnSync>;
+    try {
+      result = spawnSync(python.path as string, [scriptFile], {
+        cwd: path.dirname(coverPy),
+        windowsHide: true,
+        timeout: 60000,
+        stdio: ['ignore', fd, fd],
+      });
+    } finally {
+      fs.closeSync(fd);
+    }
+    if (result.status !== 0 || !fs.existsSync(outFile)) {
+      const detail = fs.existsSync(logFile)
+        ? fs.readFileSync(logFile, 'utf8').trim().split('\n').slice(-2).join(' ')
+        : '';
+      state.logger.warn(
+        `离线封面合成失败（书照出）：${detail || (result.error ? (result.error as Error).message : `退出码 ${result.status}`)}`,
+      );
+      return null;
+    }
+    return readJsonSync<{ width: number; height: number; style: string }>(outFile, { width: 0, height: 0, style: '' });
+  } catch (error) {
+    state.logger.warn(`离线封面合成失败（书照出）：${(error as Error).message}`);
+    return null;
+  } finally {
+    fs.rmSync(scriptFile, { force: true });
+    fs.rmSync(outFile, { force: true });
+    fs.rmSync(logFile, { force: true });
+  }
+}
+
 const coverStage: StageDef = {
   id: 'cover',
   optional: true,
-  async run(state) {
+  async run(state, hooks) {
     const store = requireStore(state);
     const profile = state.profile;
-    if (await store.assetExists('avatar.jpg')) {
+
+    // 1. 头像：封面的图片源。没有就退化成文字封面页，不算失败。
+    if (!(await store.assetExists(AVATAR_FILE))) {
+      if (!profile?.avatarUrl) {
+        state.logger.debug('作者没有头像地址，封面用排版兜底');
+      } else if (!state.engine || state.offline) {
+        state.logger.debug('离线/无引擎：跳过头像下载');
+      } else {
+        try {
+          await state.engine.call('asset.fetch', {
+            url: profile.avatarUrl,
+            dir: store.assetsDir,
+            name: AVATAR_FILE,
+            referer: profile.profileUrl,
+          });
+          state.logger.info('封面头像已下载');
+        } catch (error) {
+          state.logger.warn(`头像下载失败（不影响成书）：${(error as Error).message}`);
+        }
+      }
+    } else {
       state.logger.debug('封面头像已在本地');
+    }
+
+    // 2. 合成 48:69 封面图（默认模糊延伸）；像素活儿交给引擎包的 Pillow，宿主零依赖。
+    //
+    // 封面合成**不联网**，所以离线重排版也要重画：副标题是「最新一篇的发表时间」，
+    // 重排时就该跟着当前数据更新；磁盘上有头像就画，没有才退文字封面页。
+    if (!(await store.assetExists(AVATAR_FILE))) {
+      state.logger.debug('没有头像可做封面图，EPUB 用文字封面页');
       return;
     }
-    if (!profile?.avatarUrl) {
-      state.logger.debug('作者没有头像地址，封面用排版兜底');
+    if (!state.meta) {
+      state.logger.debug('还没有书籍元数据，跳过封面合成');
       return;
     }
+    // 离线时没有引擎进程可调；本地直接调包里的 cover.py（同一个模块、同一套规格）
     if (!state.engine || state.offline) {
-      state.logger.debug('离线/无引擎：跳过头像下载');
+      const rendered = renderCoverLocally(store, state);
+      if (rendered) {
+        state.logger.info(`封面已合成（离线）：${rendered.width}×${rendered.height}（${rendered.style}）`);
+        hooks.report('success', { message: `封面 ${rendered.width}×${rendered.height}` });
+      }
       return;
     }
     try {
-      await state.engine.call('asset.fetch', {
-        url: profile.avatarUrl,
-        dir: store.assetsDir,
-        name: 'avatar.jpg',
-        referer: profile.profileUrl,
-      });
-      state.logger.info('封面头像已下载');
+      const info = await state.engine.call<{
+        width: number;
+        height: number;
+        style: string;
+        titleSize: number;
+        subtitleSize: number;
+      }>(
+        'cover.render',
+        {
+          imagePath: store.assetPath(AVATAR_FILE),
+          outDir: store.assetsDir,
+          name: COVER_FILE,
+          title: stripBookMarks(state.meta.bookTitle),
+          // 副标题＝已抓到的最新一篇的发表时间；一条时间都没有就退回归档时间
+          subtitle: state.meta.latestLabel || state.meta.archivedAt,
+          style: 'blur',
+        },
+        { idleTimeoutMs: 60000 },
+      );
+      state.logger.info(
+        `封面已合成：${info.width}×${info.height}（${info.style}，书名 ${info.titleSize}px / 副标题 ${info.subtitleSize}px）`,
+      );
+      hooks.report('success', { message: `封面 ${info.width}×${info.height}` });
     } catch (error) {
-      state.logger.warn(`头像下载失败（不影响成书）：${(error as Error).message}`);
+      // 包没有封面能力（UNKNOWN_COMMAND / COVER_UNSUPPORTED）是正常情况，不该吓人
+      const code = (error as { code?: string }).code ?? '';
+      const detail = (error as Error).message ?? String(error);
+      if (code === 'COVER_UNSUPPORTED' || code === 'UNKNOWN_COMMAND') {
+        state.logger.info(`该引擎包不支持封面合成（${code}）：EPUB 用文字封面页`);
+      } else {
+        state.logger.warn(`封面合成失败（书照出，用文字封面页）：${detail}`);
+      }
     }
   },
 };
@@ -713,7 +904,7 @@ const reportStage: StageDef = {
     }
     // 清掉本次没引用到的图片（重抓后图片会重新生成）
     try {
-      const referenced = new Set<string>(['avatar.jpg']);
+      const referenced = new Set<string>([AVATAR_FILE, COVER_FILE]);
       for (const item of state.items) for (const image of item.images ?? []) referenced.add(image.file);
       const files = await fsp.readdir(store.assetsDir).catch(() => [] as string[]);
       let removed = 0;

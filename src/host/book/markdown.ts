@@ -79,10 +79,16 @@ const RE_TABLE_SEP = /^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$/;
 export interface RenderOptions {
   /** 是否保留图片（无图模式会把图片整段去掉）。 */
   keepImages?: boolean;
+  /**
+   * 标题层级偏移：正文里的 `##` 在「篇」这一页里应当落到 h3（篇名是 h2），
+   * 所以篇页传 1；单独渲染正文（不套页面标题）时保持 0。
+   */
+  headingBase?: number;
 }
 
 export function renderMarkdown(markdown: string, options: RenderOptions = {}): string {
   const keepImages = options.keepImages !== false;
+  const headingBase = Math.max(0, Math.min(5, options.headingBase ?? 0));
   const lines = String(markdown ?? '').replace(/\r\n?/g, '\n').split('\n');
   const out: string[] = [];
   let index = 0;
@@ -125,10 +131,10 @@ export function renderMarkdown(markdown: string, options: RenderOptions = {}): s
       continue;
     }
 
-    // ---------- 标题
+    // ---------- 标题（按 headingBase 下沉，保证一页只出一个标题、层级不跳）
     const heading = RE_HEADING.exec(line);
     if (heading) {
-      const level = (heading[1] as string).length;
+      const level = Math.min(6, (heading[1] as string).length + headingBase);
       out.push(`<h${level}>${renderInline(heading[2] as string)}</h${level}>`);
       index += 1;
       continue;

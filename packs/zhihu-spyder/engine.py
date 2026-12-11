@@ -1,7 +1,9 @@
 """zhihu-spyder 引擎服务进程。
 
-职责边界很清楚：**只管抓**。分类、排序、排版、装书全部在宿主（Node）里做，
-所以知乎改版时换掉这个包就够了。
+职责边界：**抓取 + 封面合成**。
+- 抓取：只拿数据，不排版；
+- 封面合成：唯一的「像素活儿」，放在包里是因为宿主（Node）零依赖、不装图像库；
+  分类、排序、正文排版、装书仍然全部在宿主里做，所以知乎改版时换掉这个包就够了。
 
 进程模型：
 - 主线程：监听 TCP，接受连接，每条连接读一条请求丢进队列；
@@ -80,6 +82,8 @@ def worker_loop(work_queue, log_file):
                 data = binding.comments_fetch(request.args)
             elif request.cmd == "asset.fetch":
                 data = binding.asset_fetch(request.args)
+            elif request.cmd == "cover.render":
+                data = binding.cover_render(request.args)
             elif request.cmd == "selftest":
                 data = binding.selftest(request.args)
             elif request.cmd == "shutdown":
@@ -97,6 +101,10 @@ def worker_loop(work_queue, log_file):
             print("请求方已断开，停止当前工作：%s" % request.cmd, file=sys.stderr, flush=True)
         except AuthError as error:
             sink.error("AUTH_REQUIRED", str(error))
+        except adapter_module.CoverUnsupported as error:
+            sink.error("COVER_UNSUPPORTED", str(error))
+        except adapter_module.CoverFailed as error:
+            sink.error("COVER_FAILED", str(error))
         except CrawlerError as error:
             sink.error("CRAWL_FAILED", str(error), retryable=True)
         except ValueError as error:

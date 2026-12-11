@@ -100,8 +100,13 @@ test('完整流水线：抓取 → 分类 → 排序 → 三种产物', { timeou
     assert.deepEqual(check.problems, []);
     const entries = readZip(epubBuffer);
     const textPages = entries.filter((entry) => entry.name.startsWith('OEBPS/text/'));
-    // 前言 + 每个主题一个章节页 + 每篇正文
-    assert.equal(textPages.length, 1 + overviewTopicCount(await workspace.readTopics()) + 11);
+    // 前言 + 每篇正文（分类标题写在该类第一篇页首，不再单独占页）
+    assert.equal(textPages.length, 1 + 11);
+    // 每个主题各有一篇页首带分类标题
+    const sectionHeads = textPages.filter((entry) =>
+      entry.data.toString('utf8').includes('<h1 class="cat-title">'),
+    );
+    assert.equal(sectionHeads.length, overviewTopicCount(await workspace.readTopics()), '每个主题一个分类标题');
 
     // HTML：多页 + 单文件版
     assert.ok(fs.existsSync(path.join(root, 'html', 'index.html')));
@@ -241,6 +246,39 @@ test('分类表接管分类后离线重排生效', { timeout: 120000 }, async ()
     assert.equal(await waitForTerminal(harness.tasks, task.id), 'success');
     const topics = await store.readTopics();
     assert.deepEqual(new Set((topics['我的专属主题'] ?? []).sort()), new Set(chosen.sort()));
+  } finally {
+    await harness.tasks.shutdown();
+    harness.logs.close();
+    harness.events.close();
+    await fsp.rm(harness.dir, { recursive: true, force: true }).catch(() => undefined);
+  }
+});
+
+test('离线重排：某个类型没缓存就跳过它，而不是整轮失败', { timeout: 120000 }, async () => {
+  const harness = makeHarness();
+  try {
+    const task = await harness.tasks.save({
+      target: 'https://www.zhihu.com/people/demo-author-offline-partial',
+      name: '离线缺类型测试',
+      kinds: ['answer', 'article'],
+      imageMode: 'none',
+    });
+    await harness.tasks.start(task.id);
+    assert.equal(await waitForTerminal(harness.tasks, task.id), 'success');
+    const store = (await harness.tasks.workspaceFor(task.id)) as WorkspaceStore;
+
+    // 模拟「只抓过回答、没抓过文章」：删掉文章清单缓存
+    await fsp.rm(path.join(store.storeDir, 'lists', 'article.json'), { force: true });
+
+    await harness.tasks.start(task.id, { offline: true });
+    const status = await waitForTerminal(harness.tasks, task.id);
+    assert.equal(status, 'success', '缺一个类型的缓存不该让重排版失败');
+    // 书仍然产出，且只有回答
+    const epubs = fs.readdirSync(store.root).filter((name) => name.endsWith('.epub'));
+    assert.equal(epubs.length, 1, '离线重排应照常出书');
+    const index = await store.loadIndex();
+    assert.ok(index.length >= 1, '回答仍在书里');
+    assert.ok(index.every((row) => row.kind === 'answer'), '文章清单缺失，书里不该混进文章');
   } finally {
     await harness.tasks.shutdown();
     harness.logs.close();

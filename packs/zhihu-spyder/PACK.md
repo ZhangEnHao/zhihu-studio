@@ -1,4 +1,4 @@
-﻿# 引擎包：zhihu-spyder
+# 引擎包：zhihu-spyder
 
 把本地 `zhihu-spyder` 技能（抓取知乎作者回答/文章的那个 Python 技能）包成工作台可调用的引擎服务。
 
@@ -10,6 +10,7 @@ packs/zhihu-spyder/
 ├── engine.py          # NDJSON 协议服务（TCP + 端口文件握手）
 ├── runtime.py         # 报文、日志桥、取消
 ├── adapter.py         # 命令实现：浏览器驱动 / HTTP 驱动选择
+├── cover.py           # 封面合成（Pillow）：48:69、模糊延伸、书名排版
 ├── http_driver.py     # 免 Chrome 的 HTTP 驱动（Cookie + JSON/HTML 双路 + 可选签名器）
 ├── pagination.py      # 游标分页策略（>1000 条的关键）
 ├── vendor/            # 技能代码副本（session / zhihu_crawler / htmldown / comments / archive / config）
@@ -55,7 +56,31 @@ packs/zhihu-spyder/
 ```
 
 命令：`hello` / `auth.status` / `auth.login` / `profile.resolve` / `source.list` /
-`item.detail` / `comments.fetch` / `asset.fetch` / `selftest` / `shutdown`。
+`item.detail` / `comments.fetch` / `asset.fetch` / `cover.render` / `selftest` / `shutdown`。
+
+## 封面为什么在这个包里
+
+宿主（Node）零依赖、不装图像库，所以「把图片和文字画到一张 1200×1725 的 JPEG 上」这件事
+只能落在有 Pillow 的一侧——也就是本包。分工仍然是清楚的：
+
+- **本包**：抓取 + 封面合成（唯一的像素活儿）；
+- **宿主**：分类、排序、正文排版、装书、EPUB 结构。
+
+`cover.render` 的入参是宿主的绝对路径，出参是写好的文件路径与规格信息（画布尺寸、
+书名行数与字号、图片框），协议上不传二进制：
+
+```json
+{"imagePath":".../_assets/avatar.jpg","outDir":".../_assets","title":"某某文集",
+ "subtitle":"2026-10-15 09:00","style":"blur"}
+```
+
+规格（与 `zhihu-spyder` 技能的 `cover.py` 一致，底色换成默认「模糊延伸」）：画布 48:69 →
+1200×1725；图片顶部对齐、撑满宽度、等比缩放、绝不拉伸；竖长图高度封顶 80%；交界 16px 羽化；
+书名粗体居中、自动折行、字号自适应、不带书名号；副标题约为书名 0.33 倍（内容是「最新一篇的发表时间」）。
+`style` 可取值 `blur`（默认）/ `card` / `bleed`。
+
+`hello` 里会按 Pillow 是否可用**动态**声明 `cover` 能力位：装不上 Pillow 时宿主自动退回文字封面页，
+不报错、不影响出书。
 
 ## 分页为什么要单独一层
 
@@ -82,6 +107,8 @@ set ZHIHU_STUDIO_SKILL_DIR=<skill-dir>
 ```
 
 两者都不需要改 `engine.py` / `adapter.py`，也不会影响工作台与成书流水线。
+
+注意：`cover.py` **不在** `vendor/` 里——它属于包（排版活儿），不属于技能副本。
 
 ## 依赖
 

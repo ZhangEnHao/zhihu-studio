@@ -12,7 +12,7 @@
   },
   "capabilities": {
     "sources": ["author_answers", "author_articles"],
-    "features": ["browser_login", "auth_status", "profile", "search", "comments", "images", "incremental", "selftest"],
+    "features": ["browser_login", "auth_status", "profile", "search", "comments", "images", "incremental", "selftest", "cover"],
     "imageModes": ["hd", "original", "none"]
   },
   "params": [

@@ -107,6 +107,17 @@ export interface SortRule {
   direction: SortDirection;
 }
 
+/**
+ * 默认排序：评论数多的在前，其次点赞多的在前。
+ *
+ * 放在 shared 里，宿主（抓完排序）与界面（新建任务的默认值）共用同一份定义，
+ * 免得两边各写一份、迟早对不上。
+ */
+export const DEFAULT_SORT: SortRule[] = [
+  { field: 'commentCount', direction: 'desc' },
+  { field: 'voteup', direction: 'desc' },
+];
+
 export type ImageMode = 'hd' | 'original' | 'none';
 
 /** 抓取方式：auto = 有 Cookie 先走 HTTP（免 Chrome），失败回落浏览器。 */
@@ -119,9 +130,10 @@ export interface TaskConfig {
   target: string;
   /** 抓取方式覆盖（留空沿用全局设置）。 */
   fetchDriver?: FetchDriver;
-  /** 书名，留空则用「昵称 + 知乎文集」。 */
+  /** 书名，留空则用「（昵称）的知乎（回答合集 / 文章合集 / 文集）」（见 shared/naming.ts）。 */
   name?: string;
   authorName?: string;
+  /** 内容类型；当前引擎支持回答与文章，两者齐选即「文集」。 */
   kinds: Array<'answer' | 'article'>;
   sort: SortRule[];
   /** true：不分主题，整本按排序规则平铺。 */
@@ -137,6 +149,7 @@ export interface TaskConfig {
   commentScan: number;
   commentTop: number;
   commentReplies: number;
+  /** 图片档位；默认 original（原图）。 */
   imageMode: ImageMode;
   /** 使用外部分类表（taxonomy.json / 指定路径）。 */
   useTaxonomy: boolean;
@@ -357,7 +370,9 @@ export type EngineFeature =
   | 'comments'
   | 'images'
   | 'incremental'
-  | 'selftest';
+  | 'selftest'
+  /** 引擎包能做封面合成（依赖 Pillow）；没声明的包，宿主退回文字封面页。 */
+  | 'cover';
 
 /** pack.json —— 引擎包清单。 */
 export interface PackManifest {
@@ -432,6 +447,8 @@ export type EngineCommand =
   | 'item.detail'
   | 'comments.fetch'
   | 'asset.fetch'
+  /** 合成 48:69 封面图（默认「模糊延伸」），引擎包把 JPEG 写进宿主给的工作区。 */
+  | 'cover.render'
   | 'selftest'
   | 'shutdown';
 

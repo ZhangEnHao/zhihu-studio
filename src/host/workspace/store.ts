@@ -49,6 +49,11 @@ export interface TopicGroupRecord {
   kind: 'topic' | 'series';
 }
 
+/** 头像文件名（`_assets/avatar.jpg`）——也是封面合成的图片来源。 */
+export const AVATAR_FILE = 'avatar.jpg';
+/** 封面图文件名（`_assets/cover.jpg`）——48:69、1200×1725，EPUB 的封面就是它。 */
+export const COVER_FILE = 'cover.jpg';
+
 export function bookRootFor(outputDir: string, screenName: string): string {
   return path.join(outputDir, sanitizeComponent(screenName || '未命名', 60));
 }
@@ -235,7 +240,15 @@ export class WorkspaceStore {
 
   async avatarBytes(): Promise<Uint8Array | null> {
     try {
-      return await fsp.readFile(path.join(this.assetsDir, 'avatar.jpg'));
+      return await fsp.readFile(path.join(this.assetsDir, AVATAR_FILE));
+    } catch {
+      return null;
+    }
+  }
+
+  async coverBytes(): Promise<Uint8Array | null> {
+    try {
+      return await fsp.readFile(path.join(this.assetsDir, COVER_FILE));
     } catch {
       return null;
     }

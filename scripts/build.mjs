@@ -32,6 +32,20 @@ function main() {
     fs.copyFileSync(path.join(webSource, asset), path.join(webDist, asset));
   }
   console.log(`· 前端资源已拷贝到 ${path.relative(root, webDist)}`);
+
+  // 分类规则也搬过去：它是运行时要读的数据文件（宿主优先读 <root>/rules，
+  // dist/rules 是打包后没有源码目录时的第二落点）
+  const rulesSource = path.join(root, 'rules');
+  const rulesDist = path.join(root, 'dist', 'rules');
+  if (fs.existsSync(rulesSource)) {
+    fs.mkdirSync(rulesDist, { recursive: true });
+    for (const file of fs.readdirSync(rulesSource)) {
+      if (!file.endsWith('.json')) continue;
+      fs.copyFileSync(path.join(rulesSource, file), path.join(rulesDist, file));
+    }
+    console.log(`· 分类规则已拷贝到 ${path.relative(root, rulesDist)}`);
+  }
+
   console.log('构建完成。启动：node dist/host/main.js');
 }
 

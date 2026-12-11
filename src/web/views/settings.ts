@@ -196,8 +196,8 @@ export function mountSettingsView(ctx: ViewContext): ViewInstance {
         field('正文并发', 'detailConcurrency', 'number', undefined, '1 最稳'),
         field('图片并发', 'imageConcurrency', 'number', undefined, '下载图片的并发数'),
         field('默认图片档位', 'defaultImageMode', 'select', [
+          { value: 'original', label: '原图（默认）' },
           { value: 'hd', label: '高清' },
-          { value: 'original', label: '原图' },
           { value: 'none', label: '无图' },
         ]),
         field('界面主题', 'theme', 'select', [

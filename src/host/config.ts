@@ -75,7 +75,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   imageConcurrency: 4,
   serverPort: 8790,
   openOutputOnFinish: false,
-  defaultImageMode: 'hd',
+  /** 默认抓原图（不降分辨率）。 */
+  defaultImageMode: 'original',
   enabledPacks: [],
   activePackId: '',
   theme: 'light',

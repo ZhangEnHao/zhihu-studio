@@ -190,8 +190,14 @@ const XHTML_HEAD = (title: string, cssHref: string): string =>
 </head>
 <body>`;
 
-export function xhtmlDocument(title: string, body: string, cssHref = '../style.css'): string {
-  return `${XHTML_HEAD(title, cssHref)}\n${body}\n</body>\n</html>\n`;
+export function xhtmlDocument(
+  title: string,
+  body: string,
+  cssHref = '../style.css',
+  bodyAttrs = '',
+): string {
+  const head = XHTML_HEAD(title, cssHref).replace('<body>', `<body${bodyAttrs}>`);
+  return `${head}\n${body}\n</body>\n</html>\n`;
 }
 
 export function prefaceXhtml(ctx: RenderContext): string {
@@ -202,67 +208,31 @@ export function prefaceXhtml(ctx: RenderContext): string {
   if (meta.profileUrl) parts.push(`<p class="preface-meta">主页：${escapeHtml(meta.profileUrl)}</p>`);
   parts.push(`<p class="preface-meta">归档时间：${escapeHtml(meta.archivedAt)}</p>`);
   parts.push(`<p class="preface-meta">最新一篇：${escapeHtml(meta.latestLabel)}</p>`);
-  parts.push(
-    `<p class="preface-meta">共 ${meta.articleCount} 篇（回答 ${meta.answerCount} / 文章 ${meta.postCount}）· ${
-      meta.topicCount
-    } 个主题 · 排序：${escapeHtml(meta.sortLabel)}</p>`,
-  );
-  parts.push(
-    `<p class="preface-meta">累计赞同 ${meta.totalVoteup} · 评论 ${meta.totalComments}（保留 ${meta.keptComments} 条）</p>`,
-  );
+  // 只保留「这本书是谁的、什么时候归档、最新到哪一天」；
+  // 篇数/主题数/排序、累计赞同/评论这类统计不再上扉页
   if (meta.headline) parts.push(`<blockquote><p>${escapeHtml(meta.headline)}</p></blockquote>`);
-  if (meta.topics.length) {
-    parts.push('<h2>主题分布</h2><ul class="topic-list">');
-    for (const topic of meta.topics) {
-      parts.push(`<li>${escapeHtml(topic.name)} — ${topic.count} 篇</li>`);
-    }
-    parts.push('</ul>');
-  }
-  const ranking = (meta.ranking ?? []).slice(0, 20);
-  if (ranking.length) {
-    parts.push(`<h2>按赞同排行（Top ${ranking.length}）</h2><ol class="rank-list">`);
-    for (const row of ranking) {
-      const kind = KIND_SHORT[row.kind] ?? '·';
-      parts.push(
-        `<li>[${kind}] ${escapeHtml(row.title)}（${row.voteup} 赞同 · ${row.comments} 评论）</li>`,
-      );
-    }
-    parts.push('</ol>');
-  }
+  // 全书不放目录页、不放章节清单页：这里只留元信息，不列主题清单、不列排行清单
   parts.push('<p class="preface-meta">本书由 zhihu-studio 自动抓取归档，仅供个人学习备份使用。</p>');
   parts.push('</section>');
   return xhtmlDocument(meta.bookTitle, parts.join('\n'));
 }
 
-/** 主题章节页：目录里的主题名指向它，避免第一篇文章在目录里出现两次。 */
-export function sectionXhtml(topic: TopicDraft, itemsById: Map<string, ItemRecord>, hrefFor: (id: string) => string): string {
-  const rows = topic.items
-    .map((id) => {
-      const item = itemsById.get(id);
-      if (!item) return '';
-      return `<li><a href="${escapeAttr(hrefFor(id))}">${escapeHtml(item.title)}</a><span class="meta"> · 赞同 ${Number(
-        item.voteup ?? 0,
-      )}</span></li>`;
-    })
-    .join('\n');
-  const body = `<section epub:type="chapter" class="topic-section">
-<h1>${escapeHtml(topic.name)}</h1>
-<p class="meta">${topic.items.length} 篇，按当前排序规则排列</p>
-<ol class="topic-toc">
-${rows}
-</ol>
-</section>`;
-  return xhtmlDocument(topic.name, body);
-}
-
+/**
+ * 篇页。
+ *
+ * `sectionName` 有值时，这一页是该分类的**第一篇**：分类标题（h1.cat-title）打头，
+ * 紧接着是这一篇的标题（h2.art-title）。这样「主题标题在每个分类的问题前面」，
+ * 而不是单独占一页杵在正文最前面。
+ */
 export function articleXhtml(
   item: ItemRecord,
-  options: { keepImages: boolean; imagePrefix: string; maxReplies?: number },
+  options: { keepImages: boolean; imagePrefix: string; maxReplies?: number; sectionName?: string },
 ): string {
   const quoted = articleBodyMarkdown(item, options.keepImages, options.imagePrefix);
   const comments = commentsMarkdown(item, options.maxReplies);
   const markdown = comments ? `${quoted}\n\n---\n\n${comments}` : quoted;
-  const content = renderMarkdown(markdown, { keepImages: options.keepImages });
+  // 篇名占 h2，正文里的小节从 h3 起（`##` → h3、`###` → h4），层级不跳不叠
+  const content = renderMarkdown(markdown, { keepImages: options.keepImages, headingBase: 1 });
   const kindLabel = KIND_LABEL[item.kind] ?? '';
   const metaLine = `${kindLabel} · ${timeString(item.createdAt)} · 赞同 ${Number(item.voteup ?? 0)} · 评论 ${Number(
     item.commentCount ?? 0,
@@ -274,8 +244,11 @@ export function articleXhtml(
     item.question && item.question !== item.title
       ? `<p class="meta">问题：${escapeHtml(item.question)}</p>`
       : '';
+  const sectionTitle = options.sectionName
+    ? `<h1 class="cat-title">${escapeHtml(options.sectionName)}</h1>\n`
+    : '';
   const body = `<section epub:type="chapter">
-<h1>${escapeHtml(item.title || '无标题')}</h1>
+${sectionTitle}<h2 class="art-title">${escapeHtml(item.title || '无标题')}</h2>
 <p class="meta">${escapeHtml(metaLine)}</p>
 ${questionLine}${sourceLine}
 <div class="content">
@@ -285,10 +258,28 @@ ${content}
   return xhtmlDocument(item.title || '无标题', body);
 }
 
-/** 封面页：竖版视觉 + 头像（有就用），所有阅读器都能显示。 */
-export function coverXhtml(ctx: RenderContext, hasAvatar: boolean): string {
+/**
+ * 封面页（放在 `OEBPS/cover.xhtml`，与 `OEBPS/text/*.xhtml` 不是同一层）。
+ *
+ * 有合成好的封面图时：整页就是那一张图。没有封面图时：退回文字封面页
+ * （书名/作者/最新一篇），保证书照样能打开 —— 离线重排版、或引擎包不支持封面合成时走这条。
+ *
+ * **路径注意**：本页在 OEBPS 根下，图片引用是 `images/xxx`；
+ * 文章页在 `text/` 里，才是 `../images/xxx`。写错一层就会整页破图。
+ */
+export function coverXhtml(ctx: RenderContext, options: { hasAvatar: boolean; hasCoverImage: boolean }): string {
   const { meta } = ctx;
-  const avatar = hasAvatar ? '<img class="cover-avatar" src="../images/avatar.jpg" alt="头像"/>' : '';
+  if (options.hasCoverImage) {
+    // 封面页刻意不依赖外链 CSS：微信读书等阅读器对封面页的样式支持很弱，
+    // 内联样式 + body 上的 epub:type="cover" 才是各家都认的写法
+    const style = 'margin:0;padding:0;display:block;width:100%;height:auto;max-width:100%';
+    const body = `<div class="cover-page" style="margin:0;padding:0;text-align:center">
+  <img class="cover-image" src="images/cover.jpg" alt="${escapeAttr(meta.bookTitle)} 封面" style="${style}"/>
+</div>`;
+    return xhtmlDocument('封面', body, 'style.css', ' epub:type="cover"');
+  }
+
+  const avatar = options.hasAvatar ? '<img class="cover-avatar" src="images/avatar.jpg" alt="头像"/>' : '';
   const body = `<div class="cover">
   <div class="cover-band"></div>
   ${avatar}
@@ -298,7 +289,8 @@ export function coverXhtml(ctx: RenderContext, hasAvatar: boolean): string {
   <p class="cover-count">${meta.articleCount} 篇 · ${meta.topicCount} 个主题</p>
   <p class="cover-sort">${escapeHtml(meta.sortLabel)}</p>
 </div>`;
-  return xhtmlDocument('封面', body);
+  // 兜底页同样在 OEBPS 根下：样式表是 `style.css`，不是 `../style.css`
+  return xhtmlDocument('封面', body, 'style.css');
 }
 
 const esc = escapeHtml;
@@ -314,11 +306,18 @@ export function navXhtml(ctx: RenderContext, docHrefOf: (topic: TopicDraft, item
     '<nav epub:type="toc" id="toc"><h1>目录</h1><ol>',
     '<li><a href="text/000-preface.xhtml">前言</a></li>',
   ];
-  ctx.topics.forEach((topic, index) => {
-    parts.push(
-      `<li><a href="text/sec-${String(index + 1).padStart(2, '0')}.xhtml">${esc(topic.name)}</a><ol>`,
-    );
-    for (const id of topic.items) {
+  ctx.topics.forEach((topic) => {
+    // 分类标题就在该分类第一篇的页首，所以主题这一级直接指到那一页；
+    // 那一篇不再作为子条目重复列一次（否则同一页在目录里出现两遍）
+    const [firstId, ...rest] = topic.items;
+    const firstItem = firstId ? ctx.itemsById.get(firstId) : undefined;
+    if (!firstItem) return;
+    if (!rest.length) {
+      parts.push(`<li><a href="text/${docHrefOf(topic, firstId as string)}">${esc(topic.name)}</a></li>`);
+      return;
+    }
+    parts.push(`<li><a href="text/${docHrefOf(topic, firstId as string)}">${esc(topic.name)}</a><ol>`);
+    for (const id of rest) {
       const item = ctx.itemsById.get(id);
       if (!item) continue;
       parts.push(`<li><a href="text/${docHrefOf(topic, id)}">${esc(item.title)}</a></li>`);
@@ -348,14 +347,18 @@ export function ncxXml(ctx: RenderContext, identifier: string, docHrefOf: (topic
   body.push(
     `<navPoint id="np${order}" playOrder="${order}"><navLabel><text>前言</text></navLabel><content src="text/000-preface.xhtml"/></navPoint>`,
   );
-  ctx.topics.forEach((topic, index) => {
+  ctx.topics.forEach((topic) => {
+    // 与 nav 一致：主题这一级指向该分类第一篇（分类标题就写在那页页首），
+    // 那一篇不再作为子条目重复列一次
+    const [firstId, ...rest] = topic.items;
+    if (!firstId || !ctx.itemsById.get(firstId)) return;
     order += 1;
     body.push(
       `<navPoint id="np${order}" playOrder="${order}"><navLabel><text>${esc(
         topic.name,
-      )}</text></navLabel><content src="text/sec-${String(index + 1).padStart(2, '0')}.xhtml"/>`,
+      )}</text></navLabel><content src="text/${docHrefOf(topic, firstId)}"/>`,
     );
-    for (const id of topic.items) {
+    for (const id of rest) {
       const item = ctx.itemsById.get(id);
       if (!item) continue;
       order += 1;
@@ -378,17 +381,25 @@ export function opfXml(
     docs: Array<{ id: string; href: string; imageProps?: string }>;
     images: Array<{ file: string; mediaType: string }>;
     coverHref: string;
+    /** 有封面图时：清单里要标 `cover-image`，封面页本身也成了 SVG 内容文档。 */
+    coverImage?: { file: string; mediaType: string };
     publisher?: string;
     language?: string;
   },
 ): string {
   const { meta } = ctx;
+  const coverProperties = '';
   const manifest: string[] = [
     '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>',
     '<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>',
     '<item id="css" href="style.css" media-type="text/css"/>',
-    `<item id="cover" href="${options.coverHref}" media-type="application/xhtml+xml"/>`,
+    `<item id="cover" href="${options.coverHref}" media-type="application/xhtml+xml"${coverProperties}/>`,
   ];
+  if (options.coverImage) {
+    manifest.push(
+      `<item id="cover-image" href="images/${options.coverImage.file}" media-type="${options.coverImage.mediaType}" properties="cover-image"/>`,
+    );
+  }
   for (const doc of options.docs) {
     manifest.push(
       `<item id="${doc.id}" href="${doc.href}" media-type="application/xhtml+xml"${
@@ -397,12 +408,16 @@ export function opfXml(
     );
   }
   for (const image of options.images) {
+    // 封面图已经单独登记为 `cover-image`，别再登记一次（同一个文件出现两个 manifest 条目是坏的）
+    if (options.coverImage && image.file === options.coverImage.file) continue;
     const safe = image.file.replace(/[^0-9a-zA-Z_-]/g, '_');
     manifest.push(`<item id="img-${safe}" href="images/${image.file}" media-type="${image.mediaType}"/>`);
   }
 
   const spine = ['<itemref idref="cover"/>', ...options.docs.map((doc) => `<itemref idref="${doc.id}"/>`)];
   const description = meta.headline ? `<dc:description>${esc(meta.headline)}</dc:description>` : '';
+  // EPUB2 老阅读器（含部分国产阅读器）靠这条 metadata 认封面；EPUB3 认 properties="cover-image"
+  const coverMeta = options.coverImage ? '\n    <meta name="cover" content="cover-image"/>' : '';
 
   return `<?xml version="1.0" encoding="utf-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid" xml:lang="${
@@ -417,7 +432,7 @@ export function opfXml(
     <dc:date>${new Date().toISOString().slice(0, 10)}</dc:date>
     ${description}
     <dc:source>${esc(meta.profileUrl)}</dc:source>
-    <meta property="dcterms:modified">${options.modifiedIso}</meta>
+    <meta property="dcterms:modified">${options.modifiedIso}</meta>${coverMeta}
   </metadata>
   <manifest>
     ${manifest.map((line) => `    ${line}`).join('\n')}

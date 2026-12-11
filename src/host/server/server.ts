@@ -1,6 +1,7 @@
 /** HTTP 服务组装：API + SSE + 静态前端。 */
 import http from 'node:http';
 import net from 'node:net';
+import path from 'node:path';
 
 import type { ConfigStore } from '../config.js';
 import type { EventBus } from '../events.js';
@@ -61,6 +62,20 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
       }
       if (url.pathname.startsWith('/api/')) {
         sendJson(res, 404, { ok: false, error: { code: 'NOT_FOUND', message: `未知接口 ${url.pathname}` } });
+        return;
+      }
+      // 前端以 ESM 直接加载，允许引用 ../shared/*（编译后落在 dist/shared），
+      // 这样界面与流水线共用同一份命名/内容类型规则，无需打包器。
+      // 必须先于静态目录处理：静态目录找不到文件时会回退 index.html，会把 JS 请求喂成 HTML。
+      if (url.pathname.startsWith('/shared/')) {
+        const servedShared = await serveStatic(
+          path.join(options.webDir, '..', 'shared'),
+          url.pathname.slice('/shared'.length),
+          res,
+        );
+        if (servedShared) return;
+        res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+        res.end(`共享模块未找到：${url.pathname}（先跑构建：npm run build）`);
         return;
       }
       const served = await serveStatic(options.webDir, url.pathname, res);

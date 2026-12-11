@@ -183,10 +183,20 @@ body {
   cursor: pointer;
   transition: background 0.12s ease, border-color 0.12s ease;
 }
-.btn:hover:not(:disabled) { background: var(--panel-2); }
+.btn:hover:not(:disabled) {
+  background: var(--panel-2);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  color: var(--text);
+}
+.btn:active:not(:disabled) { transform: translateY(0.5px); }
+.btn:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: 1px; }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-.btn.primary:hover:not(:disabled) { filter: brightness(1.06); }
+.btn.primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 86%, #000);
+  border-color: color-mix(in srgb, var(--accent) 86%, #000);
+  color: #fff;
+}
 .btn.danger { color: var(--err); border-color: color-mix(in srgb, var(--err) 35%, var(--border)); }
 .btn.ghost { background: transparent; }
 .btn.xs { padding: 4px 9px; font-size: 12px; border-radius: 6px; }
@@ -238,6 +248,8 @@ body {
 .chip.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 35%, var(--border)); }
 .chip.error { color: var(--err); border-color: color-mix(in srgb, var(--err) 35%, var(--border)); }
 .chip.accent { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 35%, var(--border)); }
+/* 空内容的 chip / 按钮不渲染成「空心框」：没有文字就没有存在的必要 */
+.chip:empty, .btn:empty { display: none; }
 
 .stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
 .stat {

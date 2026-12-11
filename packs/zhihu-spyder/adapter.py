@@ -24,6 +24,9 @@ def resolve_skill_dir():
 SKILL_DIR = resolve_skill_dir()
 if SKILL_DIR not in sys.path:
     sys.path.insert(0, SKILL_DIR)
+# 包自己的模块（如 cover.py）也在导入路径上：封面合成归包，不归 vendor 里的抓取代码
+if PACK_DIR not in sys.path:
+    sys.path.insert(0, PACK_DIR)
 
 import config as skill_config  # noqa: E402  (必须在 sys.path 设好之后)
 
@@ -46,6 +49,14 @@ except Exception:  # noqa: BLE001
     http_driver_module = None
 
 KIND_MAP = {"answer": KIND_ANSWER, "article": KIND_ARTICLE, "answers": KIND_ANSWER, "articles": KIND_ARTICLE}
+
+
+class CoverUnsupported(RuntimeError):
+    """这台机器做不了封面（缺 Pillow）——宿主据此退回文字封面页，而不是当成失败。"""
+
+
+class CoverFailed(RuntimeError):
+    """封面这次没合成出来（图片读不了、参数不对等）。"""
 
 IMAGE_VARIANTS = ("_r.jpg", "_b.jpg", "_hd.jpg", "_xl.jpg", "_md.jpg", "_sd.jpg", "_xs.jpg", "_s.jpg", "_l.jpg")
 
@@ -208,6 +219,20 @@ class Adapter:
     def hello(self, args):
         import platform
 
+        features = [
+            "browser_login",
+            "auth_status",
+            "profile",
+            "search",
+            "comments",
+            "images",
+            "incremental",
+            "selftest",
+        ]
+        # 封面合成靠 Pillow：装得上才声明，装不上宿主就退回文字封面页
+        if _module_version("PIL") is not None:
+            features.append("cover")
+
         return {
             "engine": {"id": "zhihu-spyder", "version": "1.0.0", "protocol": 1},
             "runtime": {
@@ -220,16 +245,7 @@ class Adapter:
             },
             "capabilities": {
                 "sources": ["author_answers", "author_articles"],
-                "features": [
-                    "browser_login",
-                    "auth_status",
-                    "profile",
-                    "search",
-                    "comments",
-                    "images",
-                    "incremental",
-                    "selftest",
-                ],
+                "features": features,
             },
         }
 
@@ -305,6 +321,14 @@ class Adapter:
         max_pages = args.get("maxPages")
         mode = self._want_mode(args)
         label = "回答" if kind == KIND_ANSWER else "文章"
+        # 增量续爬：宿主把已经归档过的 id 传下来，翻到整页都是旧内容就停
+        known_ids = {str(value) for value in (args.get("knownIds") or []) if str(value).strip()}
+        stop_on_known = bool(args.get("stopOnKnownPage")) and bool(known_ids)
+        if stop_on_known:
+            self.sink.log(
+                "%s 列表：增量模式，已知 %d 条，翻到整页旧内容就停" % (label, len(known_ids)),
+                scope="list",
+            )
 
         # ---------- HTTP 模式（免 Chrome）
         if mode == "http":
@@ -321,12 +345,15 @@ class Adapter:
                 self.sink.log("开始翻 %s 列表（HTTP 模式，游标分页）…" % label, scope="list")
                 try:
                     collected = driver.list_items(
-                        token, kind, max_pages=max_pages, seen=set(), on_item=emit
+                        token, kind, max_pages=max_pages, seen=set(known_ids) if stop_on_known else set(), on_item=emit
                     )
+                    fresh = [item for item in collected if not stop_on_known or str(item.get("id")) not in known_ids]
                     self.sink.log(
-                        "%s 列表完成：取到 %s 条（HTTP 模式）" % (label, len(collected)), scope="list"
+                        "%s 列表完成：取到 %s 条、其中新增 %s 条（HTTP 模式）"
+                        % (label, len(collected), len(fresh)),
+                        scope="list",
                     )
-                    return {"count": len(collected), "totals": len(collected), "mode": "http"}
+                    return {"count": len(fresh), "totals": len(collected), "mode": "http"}
                 except Exception as error:  # noqa: BLE001
                     if str(os.environ.get("ZHIHU_STUDIO_DRIVER", "")).lower() == "http":
                         raise
@@ -340,6 +367,9 @@ class Adapter:
 
         count = 0
         totals = 0
+        fresh_count = 0
+        stale_streak = 0
+        stop_reason = ""
         self.sink.log("开始翻 %s 列表…" % label, scope="list")
         for item in crawler.iter_items(
             profile,
@@ -348,12 +378,28 @@ class Adapter:
             verify_counts=True,
         ):
             count += 1
-            self.sink.item(ref_to_contract(item))
+            item_id = str(item.get("id") or "")
+            is_known = bool(stop_on_known and item_id and item_id in known_ids)
+            if is_known:
+                stale_streak += 1
+            else:
+                stale_streak = 0
+                fresh_count += 1
+                self.sink.item(ref_to_contract(item))
             if count % 20 == 0:
-                self.sink.progress("list.%s" % kind, count, 0, "已列出 %d 条" % count)
+                self.sink.progress("list.%s" % kind, count, 0, "已列出 %d 条（新增 %d）" % (count, fresh_count))
+            # 浏览器模式是按页顺序下来的：连续一整页（20 条）都没新内容，说明已经翻到旧区
+            if stop_on_known and stale_streak >= 20:
+                stop_reason = "连续 %d 条都是已归档内容，停止翻页（本次新增 %d 条）" % (stale_streak, fresh_count)
+                break
         totals = int(profile.get("answers_count" if kind == KIND_ANSWER else "articles_count") or 0)
-        self.sink.log("%s 列表完成：取到 %d 条（主页显示 %d 条）" % (label, count, totals), scope="list")
-        return {"count": count, "totals": totals, "mode": "browser"}
+        if stop_reason:
+            self.sink.log("%s 列表：%s" % (label, stop_reason), scope="list")
+        self.sink.log(
+            "%s 列表完成：取到 %d 条、其中新增 %d 条（主页显示 %d 条）" % (label, count, fresh_count, totals),
+            scope="list",
+        )
+        return {"count": fresh_count, "totals": totals, "mode": "browser"}
 
     @staticmethod
     def _resolve_token_http(driver, target):
@@ -552,6 +598,64 @@ class Adapter:
         with open(path, "wb") as handle:
             handle.write(data)
         return {"path": path, "bytes": len(data)}
+
+    def cover_render(self, args):
+        """合成 48:69 封面（默认「模糊延伸」），写进 outDir/name 并回报规格。
+
+        封面是排版活儿，但像素工作交给 Pillow——宿主（Node）保持零依赖。
+        入参：imagePath / outDir / name / title / subtitle / style
+        """
+        image_path = str(args.get("imagePath") or "")
+        out_dir = str(args.get("outDir") or "")
+        name = str(args.get("name") or "cover.jpg")
+        title = str(args.get("title") or "")
+        subtitle = str(args.get("subtitle") or "")
+        style = str(args.get("style") or "blur")
+        if not out_dir:
+            raise ValueError("缺少 outDir")
+        if not image_path:
+            raise ValueError("缺少 imagePath")
+        if not os.path.isfile(image_path):
+            raise CoverFailed("图片不存在：%s" % image_path)
+
+        try:
+            import cover as cover_module
+        except Exception as error:  # noqa: BLE001  缺 Pillow 时 import 就会炸
+            raise CoverUnsupported("缺 Pillow，无法合成封面：%s" % error)
+
+        os.makedirs(out_dir, exist_ok=True)
+        out_path = os.path.join(out_dir, name)
+        try:
+            info = cover_module.compose_cover(image_path, title, subtitle, out_path=out_path, style=style)
+        except ValueError:
+            raise
+        except Exception as error:  # noqa: BLE001
+            raise CoverFailed("封面合成失败：%s" % error)
+
+        width, height = info.get("size") or (0, 0)
+        box = info.get("image_box") or (0, 0, 0, 0)
+        self.sink.log(
+            "封面已合成：%s×%s（%s，书名 %s×%s 行）" % (
+                width, height, info.get("style", style),
+                info.get("title_size", 0), len(info.get("title_lines") or []),
+            ),
+            level="info",
+            scope="cover",
+        )
+        return {
+            "path": out_path,
+            "bytes": int(info.get("bytes") or 0),
+            "width": int(width),
+            "height": int(height),
+            "style": info.get("style", style),
+            "mode": info.get("mode", ""),
+            "titleSize": int(info.get("title_size") or 0),
+            "subtitleSize": int(info.get("subtitle_size") or 0),
+            "titleLines": list(info.get("title_lines") or []),
+            "subtitleLines": list(info.get("subtitle_lines") or []),
+            "imageBox": [int(box[0]), int(box[1]), int(box[2]), int(box[3])],
+            "ink": info.get("ink", ""),
+        }
 
     def selftest(self, args):
         checks = []

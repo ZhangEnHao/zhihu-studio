@@ -1,117 +1,103 @@
 /**
- * 主题分类（规则式，不依赖大模型）。
+ * 主题分类（规则式，**不依赖大模型**）。
  *
- * 规则与 zhihu-spyder 的 `classify.py` 等价：命中系列 → 系列专题；否则标题点名 →
- * 该主题；否则正文关键词反复出现且领先 → 该主题；否则「其他」。
- * 想更准就写分类表（`_taxonomy.json`）接管，未被覆盖的仍按规则补齐。
+ * 规则就是项目自带的 `rules/classify-rules.json`：主题名 + 关键词 + 权重 + 强信号词。
+ * 它是本项目的一个数据文件（能改、能评审、能测），不是某次模型输出的产物；
+ * 某本书想用自己的规则，就把它放到那本书目录的 `_classify_rules.json` 里覆盖。
  *
- * 关键词表放在同一个文件里，替换分类策略时只改这一处，不影响抓取与排版。
+ * 判定顺序：系列识别 → 关键词打分取最高 → 分数为 0 或低于 minScore 时归「其他」。
+ * 也可以用分类表（`_taxonomy.json`）整本接管分类，未被覆盖的仍按规则补齐。
  */
+import fs from 'node:fs';
+import path from 'node:path';
+
 import type { ItemRecord } from '../../shared/contracts.js';
+import { PROJECT_ROOT } from '../config.js';
 import { countOccurrences, plainText } from '../util/text.js';
 
 export const OTHER_TOPIC = '其他';
 export const SERIES_TOPIC = '系列专题';
-export const MIN_SCORE = 6;
+/** 归入具体主题所需的最低分（规则文件里的 `minScore` 才是权威值，这里只作默认）。 */
+export const MIN_SCORE = 3;
 
-export const TOPIC_KEYWORDS: Array<[string, string[]]> = [
-  [
-    '科技与互联网',
-    [
-      '编程', '代码', '算法', '开源', '互联网', '程序员', '前端', '后端', '数据库',
-      '服务器', '芯片', '人工智能', '大模型', '机器学习', '深度学习', '神经网络',
-      '云计算', '操作系统', '编译器', '软件', '硬件', '手机', '电脑', '显卡',
-      '苹果', '安卓', '微软', '谷歌', 'github', 'linux', 'python', 'javascript',
-      '产品经理', '用户体验', '技术栈', '架构', '分布式', 'gpu', '算力',
-    ],
-  ],
-  [
-    '职场与成长',
-    [
-      '职场', '工作', '面试', '简历', '跳槽', '加班', '领导', '同事', '上司',
-      '升职', '加薪', '薪资', '年终奖', '内卷', '打工', '求职', '应届', '实习',
-      '裁员', '裸辞', '体制内', '考公', '国企', '外企', '副业', '成长', '自律',
-    ],
-  ],
-  [
-    '副业与赚钱',
-    [
-      '副业', '兼职', '赚钱', '挣够', '变现', '收入', '搞钱', '创业', '小生意',
-      '自媒体', '公众号', '短视频', '直播带货', '带货', '电商', '淘宝', '拼多多',
-      '闲鱼', '摆摊', '地摊', '回收', '废品', '纸壳', '货源', '进货', '供应链',
-      '信息差', '睡后收入', '被动收入', '私域', '流量', '客单价', '利润', '毛利',
-      '加盟', '跑腿', '接单', '外包', '自由职业',
-    ],
-  ],
-  [
-    '投资与财经',
-    [
-      '股票', '基金', '投资', '炒股', '财报', '估值', '分红', '市盈率', '牛市',
-      '熊市', '债券', '利率', '通胀', '通缩', '经济', '房价', '理财', '保险',
-      '资产', '复利', '仓位', '回撤', '上市公司', 'a股', '港股', '美股', '黄金',
-    ],
-  ],
-  [
-    '教育与学习',
-    [
-      '高考', '考研', '考博', '保研', '大学', '中学', '小学', '老师', '学生',
-      '考试', '留学', '英语', '博士', '硕士', '论文', '导师', '学习方法',
-      '知识付费', '阅读', '笔记', '学校', '教育', '刷题',
-    ],
-  ],
-  [
-    '生活与情感',
-    [
-      '结婚', '婚姻', '恋爱', '分手', '相亲', '家庭', '妻子', '丈夫', '孩子',
-      '父母', '婆婆', '亲戚', '朋友', '爱情', '情绪', '孤独', '离婚', '育儿',
-      '彩礼', '买房', '租房', '装修', '生活', '异地', '暗恋',
-    ],
-  ],
-  [
-    '社会与时事',
-    [
-      '社会', '政策', '法律', '新闻', '舆论', '城市', '农村', '医疗', '人口',
-      '疫情', '政府', '公平', '阶层', '贫富', '移民', '户籍', '社保', '养老',
-      '性别', '女权', '教育公平', '热度', '热搜', '时事',
-    ],
-  ],
-  [
-    '历史与人文',
-    [
-      '历史', '朝代', '唐朝', '宋朝', '明朝', '清朝', '民国', '春秋', '战国',
-      '三国', '战争', '文化', '哲学', '宗教', '佛教', '儒家', '文学', '诗词',
-      '诗人', '古迹', '博物馆', '考古', '欧洲', '罗马', '二战',
-    ],
-  ],
-  [
-    '健康与心理',
-    [
-      '健康', '医院', '医生', '疾病', '癌症', '手术', '药物', '心理', '抑郁',
-      '焦虑', '情绪管理', '睡眠', '失眠', '减肥', '运动', '健身', '体检',
-      '营养', '熬夜', '血压', '血糖', '免疫',
-    ],
-  ],
-  [
-    '影视与娱乐',
-    [
-      '电影', '电视剧', '综艺', '演唱会', '明星', '演员', '导演', '游戏',
-      '电竞', '动漫', '动画', '音乐', '小说', '网文', '番剧', '喜剧', '剧情',
-      '票房', 'up主', '视频', '直播',
-    ],
-  ],
-  [
-    '法律与维权',
-    [
-      '法律', '律师', '法条', '民法典', '刑法', '起诉', '应诉', '诉讼', '判决',
-      '判刑', '法院', '法官', '合同', '违约', '违法', '犯罪', '罪名', '证据',
-      '赔偿', '工伤', '劳动仲裁', '仲裁', '遗嘱', '继承', '公证', '借贷',
-      '欠款', '债务', '诈骗', '侵权', '维权', '起诉状', '立案', '执行',
-      '刑事责任', '民事责任', '派出所', '报警', '拘留', '取保',
-    ],
-  ],
+/** 每本书可选的规则覆盖文件（放在该书目录下）。 */
+export const RULES_OVERRIDE_FILE = '_classify_rules.json';
+
+/**
+ * 分类规则来自项目自带的 `rules/classify-rules.json`（也可被工作区里的同名文件覆盖）。
+ *
+ * 这样「分类规则」是本项目的一项功能而不是某次模型输出：它是仓库里的一个数据文件，
+ * 能改、能评审、能测试，改完立刻生效，不需要训练、不需要联网、不调用任何大模型。
+ */
+export interface ClassifyRules {
+  version: number;
+  description?: string;
+  minScore: number;
+  titleWeight: number;
+  bodyLimit: number;
+  strongKeywords: string[];
+  topics: Array<{ name: string; keywords: string[] }>;
+}
+
+const RULES_FILE = 'classify-rules.json';
+const RULES_DIRS = [
+  path.join(PROJECT_ROOT, 'rules'),
+  path.join(PROJECT_ROOT, 'dist', 'rules'),
 ];
 
-const TOPIC_ORDER = TOPIC_KEYWORDS.map(([name]) => name);
+let cachedRules: ClassifyRules | null = null;
+let cachedOverrideStamp = '';
+
+function readRulesFile(file: string): ClassifyRules | null {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as ClassifyRules;
+    if (!Array.isArray(parsed?.topics) || !parsed.topics.length) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 取当前生效的分类规则。
+ *
+ * `overridePath` 是工作区里的覆盖文件（`<书目录>/_classify_rules.json`）：
+ * 某本书想用自己的分类规则，就在那本书目录里放一份，优先级高于项目自带规则。
+ */
+export function loadClassifyRules(overridePath?: string): ClassifyRules {
+  const stamp = overridePath ?? '';
+  if (cachedRules && cachedOverrideStamp === stamp) return cachedRules;
+
+  let rules: ClassifyRules | null = null;
+  if (overridePath) rules = readRulesFile(overridePath);
+  if (!rules) {
+    for (const dir of RULES_DIRS) {
+      rules = readRulesFile(path.join(dir, RULES_FILE));
+      if (rules) break;
+    }
+  }
+  if (!rules) {
+    // 规则文件缺失时的兜底：宁可少分类，也不让整轮任务失败
+    rules = { version: 1, minScore: 3, titleWeight: 4, bodyLimit: 6000, strongKeywords: [], topics: [] };
+    loggerWarnOnce('分类规则文件缺失，已退化为「全部归其他」：rules/classify-rules.json');
+  }
+  cachedRules = rules;
+  cachedOverrideStamp = stamp;
+  return rules;
+}
+
+let warned = false;
+function loggerWarnOnce(message: string): void {
+  if (warned) return;
+  warned = true;
+  console.warn(`[classify] ${message}`);
+}
+
+/** 清掉缓存（改了规则文件或换了工作区时调用，测试里也用得上）。 */
+export function resetClassifyRules(): void {
+  cachedRules = null;
+  cachedOverrideStamp = '';
+}
 
 function hits(text: string, keywords: string[], cap?: number): number {
   if (!text) return 0;
@@ -124,31 +110,64 @@ function hits(text: string, keywords: string[], cap?: number): number {
   return cap ? Math.min(total, cap) : total;
 }
 
-export function angleScores(title: string, body: string): Record<string, number> {
+function strongHits(text: string, strong: string[]): number {
+  if (!text || !strong.length) return 0;
+  let total = 0;
+  for (const word of strong) {
+    if (countOccurrences(text, word)) total += 1;
+  }
+  return total;
+}
+
+/** 各主题的得分：标题命中权重更高，强信号词再额外 ×2，正文只取前 bodyLimit 字。 */
+export function angleScores(title: string, body: string, rules: ClassifyRules = loadClassifyRules()): Record<string, number> {
   const scores: Record<string, number> = {};
   const head = title ?? '';
-  const tail = (body ?? '').slice(0, 6000);
-  for (const [name, keywords] of TOPIC_KEYWORDS) {
-    scores[name] = hits(head, keywords, 12) * 3 + hits(tail, keywords, 8);
+  const tail = (body ?? '').slice(0, rules.bodyLimit || 6000);
+  const strong = rules.strongKeywords ?? [];
+  for (const topic of rules.topics) {
+    const keywords = topic.keywords ?? [];
+    const headHits = hits(head, keywords, 12);
+    const strongOfTopic = strong.filter((word) => keywords.includes(word));
+    const strongBoost = strongOfTopic.length ? hits(head, strongOfTopic, 6) * 2 : 0;
+    scores[topic.name] = headHits * (rules.titleWeight || 4) + strongBoost + hits(tail, keywords, 8);
   }
   return scores;
 }
 
-/** 返回 [主题名, 分数]；不到门槛归「其他」。 */
-export function classifyText(title: string, body: string, minScore = MIN_SCORE): [string, number] {
-  const scores = angleScores(title, body);
+/**
+ * 返回 [主题名, 分数]。
+ *
+ * 策略是「能归就归」：取得分最高的主题；分数为 0（一个词都没命中）或低于规则里的
+ * `minScore` 才进「其他」。早期用死门槛 6，结果情感/口语类标题整批掉进「其他」，
+ * 兜底分类反而成了最大分类（实测某本 24 篇里 19 篇）。
+ */
+export function classifyText(
+  title: string,
+  body: string,
+  minScore?: number,
+  rules: ClassifyRules = loadClassifyRules(),
+): [string, number] {
+  const scores = angleScores(title, body, rules);
+  const floor = minScore ?? rules.minScore ?? 3;
   let bestName = OTHER_TOPIC;
-  let bestScore = -1;
-  for (const name of TOPIC_ORDER) {
-    const score = scores[name] ?? 0;
+  let bestScore = 0;
+  for (const topic of rules.topics) {
+    const score = scores[topic.name] ?? 0;
     if (score > bestScore) {
-      bestName = name;
+      bestName = topic.name;
       bestScore = score;
     }
   }
-  if (bestScore < minScore) return [OTHER_TOPIC, Math.max(bestScore, 0)];
+  if (bestScore <= 0 || bestScore < floor) return [OTHER_TOPIC, bestScore];
   return [bestName, bestScore];
 }
+
+/** 规则里定义的主题名（按文件里的顺序）。 */
+export function topicNames(rules: ClassifyRules = loadClassifyRules()): string[] {
+  return rules.topics.map((topic) => topic.name);
+}
+
 
 // ---------------------------------------------------------------- 系列
 const SERIES_BOOK = /《([^》]{2,24})》/g;
@@ -217,8 +236,17 @@ export interface ClassifyResult {
   assignments: Map<string, { topic: string; score: number; series?: string }>;
 }
 
-/** 规则分类（等价于 classify.build_topics）。 */
-export function buildTopics(items: ItemRecord[], minScore = MIN_SCORE): ClassifyResult {
+/**
+ * 规则分类（等价于 classify.build_topics）。
+ *
+ * `rules` 由调用方传入（通常是本书的规则：项目自带 + 可选的工作区覆盖），
+ * 不传就用当前生效的那份，方便测试与「改完规则立即重排」。
+ */
+export function buildTopics(
+  items: ItemRecord[],
+  minScore?: number,
+  rules: ClassifyRules = loadClassifyRules(),
+): ClassifyResult {
   const seriesNames = detectSeries(items);
   const byTopic = new Map<string, string[]>();
   const seriesBucket = new Map<string, Array<[number | null, string]>>();
@@ -237,7 +265,7 @@ export function buildTopics(items: ItemRecord[], minScore = MIN_SCORE): Classify
       assignments.set(String(item.id), { topic: item.topic, score: 0, series: name });
       continue;
     }
-    const [topic, score] = classifyText(item.title ?? '', bodyOf(item), minScore);
+    const [topic, score] = classifyText(item.title ?? '', bodyOf(item), minScore, rules);
     item.topic = topic;
     assignments.set(String(item.id), { topic, score });
     const bucket = byTopic.get(topic) ?? [];
