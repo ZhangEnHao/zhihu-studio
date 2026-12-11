@@ -229,6 +229,23 @@ export function mountDataView(ctx: ViewContext): ViewInstance {
     const filters = el('div', { class: 'row', style: 'margin-bottom:10px' }, searchInput, kindSelect, topicSelect, sortSelect);
 
     const table = el('table', { class: 'data' });
+    /*
+     * 列宽交给 <colgroup>：表格是 table-layout:fixed，宽度恒等于容器，
+     * 所以永远不会出现横向滚动条。
+     *
+     * 只有「标题」列不设宽——它是弹性列，吃掉剩余宽度并在窗口变窄时自动收缩；
+     * 其余列给足宽度，避免「发表时间」被省略号截成 2025-10-31 22:…。
+     */
+    const colgroup = el(
+      'colgroup',
+      {},
+      el('col', { style: 'width:56px' }),
+      el('col', {}),
+      el('col', { style: 'width:110px' }),
+      el('col', { style: 'width:68px' }),
+      el('col', { style: 'width:68px' }),
+      el('col', { style: 'width:132px' }),
+    );
     const thead = el(
       'thead',
       {},
@@ -249,18 +266,19 @@ export function mountDataView(ctx: ViewContext): ViewInstance {
         'tr',
         { class: selected?.id === row.id ? 'selected' : '' },
         el('td', {}, row.kind === 'answer' ? '回答' : '文章'),
-        el('td', { class: 'wrap' }, row.title || '(无标题)'),
-        el('td', {}, row.topic ?? '—'),
+        // title 属性兜住被省略号裁掉的标题（列宽固定后必然会有裁切）
+        el('td', { class: 'wrap', title: row.title || '' }, row.title || '(无标题)'),
+        el('td', { title: row.topic ?? '' }, row.topic ?? '—'),
         el('td', {}, fmtNumber(row.voteup)),
         el('td', {}, fmtNumber(row.commentCount)),
-        el('td', {}, fmtTime(row.createdAt)),
+        el('td', { title: fmtTime(row.createdAt) }, fmtTime(row.createdAt)),
       );
       on(tr, 'click', () => {
         void openItem(row);
       });
       tbody.append(tr);
     }
-    table.append(thead, tbody);
+    table.append(colgroup, thead, tbody);
 
     const wrap = el('div', { class: 'table-wrap' }, table);
     listCard.replaceChildren(head, filters, rows.length ? wrap : el('div', { class: 'empty' }, '没有匹配的内容'));
@@ -302,7 +320,7 @@ export function mountDataView(ctx: ViewContext): ViewInstance {
       )} · 图片 ${item.images?.length ?? 0} · ${fmtTime(item.createdAt)} · 正文 ${item.bodyMd.length} 字`,
     );
     const body = el('div', { class: 'body-preview' }, stripMarkdown(item.bodyMd) || '（正文为空）');
-    const comments = (item.comments ?? []).slice(0, 8).map((comment) =>
+    const commentList = (item.comments ?? []).slice(0, 8).map((comment) =>
       el(
         'div',
         { class: 'small', style: 'border-top:1px solid var(--border);padding:6px 0' },
@@ -312,15 +330,21 @@ export function mountDataView(ctx: ViewContext): ViewInstance {
         el('div', { class: 'muted' }, (comment.text ?? '').slice(0, 200)),
       ),
     );
-    detailCard.replaceChildren(
-      head,
-      meta,
-      body,
-      (item.comments?.length ?? 0) > 0
-        ? el('div', { class: 'card-head', style: 'margin-top:10px' }, el('h3', {}, `评论区（前 8 条 / 共 ${item.comments?.length}）`))
-        : el('div', {}),
-      ...comments,
-    );
+    // 评论区包一层：正文撑满后剩下的高度归它，条数多时自己滚（不再把卡片顶出去被裁掉）
+    const comments =
+      commentList.length > 0
+        ? el(
+            'div',
+            { class: 'detail-comments' },
+            el(
+              'div',
+              { class: 'card-head', style: 'margin:10px 0 0' },
+              el('h3', {}, `评论区（前 8 条 / 共 ${item.comments?.length}）`),
+            ),
+            ...commentList,
+          )
+        : null;
+    detailCard.replaceChildren(head, meta, body, comments ?? el('div', {}));
   }
 
   function renderTopics(): void {

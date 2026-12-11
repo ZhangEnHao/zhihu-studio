@@ -412,11 +412,24 @@ body {
 
 /* ---------------------------------------------------------------- 表格 */
 .table-wrap { overflow: auto; min-height: 0; border: 1px solid var(--border); border-radius: 9px; }
-table.data { width: 100%; border-collapse: collapse; font-size: 12.8px; }
-table.data th, table.data td { padding: 7px 10px; text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }
+/*
+ * 固定表格布局：列宽只由 <colgroup> 决定，表格宽度恒等于容器宽度——
+ * 内容再长也不会把表格撑宽，所以永远不会有横向滚动条。
+ * 代价是超长内容要被裁掉：标题列换行，其余列省略号（单元格带 title 可悬停看全文）。
+ */
+table.data { width: 100%; border-collapse: collapse; font-size: 12.8px; table-layout: fixed; }
+table.data th, table.data td {
+  padding: 7px 10px;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 table.data th { position: sticky; top: 0; background: var(--panel-2); z-index: 1; font-weight: 600; color: var(--text-dim); }
 table.data tbody tr:hover { background: var(--panel-2); cursor: pointer; }
-table.data td.wrap { white-space: normal; min-width: 240px; }
+/* 标题列：吃掉剩余宽度并换行（长标题不再挤出一列空白或横向滚动条） */
+table.data td.wrap { white-space: normal; overflow-wrap: anywhere; }
 table.data tbody tr.selected { background: var(--accent-weak); }
 
 /* ---------------------------------------------------------------- 日志控制台 */
@@ -563,7 +576,38 @@ table.data tbody tr.selected { background: var(--accent-weak); }
   overflow: hidden;
 }
 .split > .card { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
-.split > .card .table-wrap, .split > .card .body-preview { flex: 1; min-height: 0; }
-@media (max-width: 1200px) {
+.split > .card .table-wrap { flex: 1; min-height: 0; }
+/*
+ * 正文区在分栏里撑满「卡片剩余高度」，于是它的底边和左侧表格的底边齐平。
+ * 基础规则里的 max-height:46vh 是「不依赖分栏时」的兜底，这里必须解掉，
+ * 否则正文框永远停在 46vh、下方留一截空白（改版前就是这个观感）。
+ */
+.split > .card .body-preview { flex: 1; min-height: 0; max-height: none; }
+/* 评论区跟在正文下面：内容多时自己滚，不去挤压正文 */
+.detail-comments { flex: 0 1 auto; min-height: 0; overflow: auto; }
+/*
+ * 断点定在 1500：这张表有 6 列、且要并排一个正文栏，
+ * 再窄下去标题列会被挤到只剩几十像素（虽然仍没有横向滚动条，但已经没法读）。
+ * 窄窗口改成上下排，两栏各自拿到整行宽度。
+ */
+@media (max-width: 1500px) {
   .split { grid-template-columns: minmax(0, 1fr); overflow: auto; }
+}
+
+/* ---------------------------------------------------------------- 输出历史 */
+/* 书库 / 输出历史 左右并排：两栏都撑满高度，超出各自内部滚动 */
+.outputs-split {
+  display: grid;
+  grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
+  gap: 12px;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.outputs-split > .card { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.outputs-split .card-scroll { flex: 1; min-height: 0; overflow: auto; }
+@media (max-width: 1300px) {
+  /* 窄窗口：退回上下排列，由页面自己滚 */
+  .outputs-split { grid-template-columns: minmax(0, 1fr); overflow: auto; }
+  .outputs-split .card-scroll { overflow: visible; }
 }

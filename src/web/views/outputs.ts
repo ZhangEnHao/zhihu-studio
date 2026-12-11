@@ -7,9 +7,13 @@ import type { AppState } from '../store.js';
 import type { ViewContext, ViewInstance } from '../main.js';
 
 export function mountOutputsView(ctx: ViewContext): ViewInstance {
-  const root = el('section', { class: 'view view-scroll' });
+  // 书库与输出历史左右并排：两栏都撑满高度，内容多了各自内部滚动
+  const root = el('section', { class: 'outputs-split' });
   const booksCard = el('div', { class: 'card' });
   const historyCard = el('div', { class: 'card' });
+  // 滚动容器常驻：只换里面的行，卡片头（标题/刷新）始终可见
+  const booksBody = el('div', { class: 'card-scroll' });
+  const historyBody = el('div', { class: 'card-scroll' });
   root.append(booksCard, historyCard);
 
   let records: OutputRecord[] = [];
@@ -58,6 +62,9 @@ export function mountOutputsView(ctx: ViewContext): ViewInstance {
       ),
     );
 
+    booksBody.replaceChildren(
+      ...(books.length ? bookRows : [el('div', { class: 'empty' }, '还没有生成过书。')]),
+    );
     booksCard.replaceChildren(
       el(
         'div',
@@ -66,7 +73,7 @@ export function mountOutputsView(ctx: ViewContext): ViewInstance {
         el('div', { class: 'spacer' }),
         buildButton('刷新', '', () => void load()),
       ),
-      books.length ? el('div', {}, ...bookRows) : el('div', { class: 'empty' }, '还没有生成过书。'),
+      booksBody,
     );
 
     const recordRows = records.map((record) =>
@@ -111,6 +118,9 @@ export function mountOutputsView(ctx: ViewContext): ViewInstance {
       ),
     );
 
+    historyBody.replaceChildren(
+      ...(records.length ? recordRows : [el('div', { class: 'empty' }, '暂无输出历史。')]),
+    );
     historyCard.replaceChildren(
       el(
         'div',
@@ -119,7 +129,7 @@ export function mountOutputsView(ctx: ViewContext): ViewInstance {
         el('div', { class: 'spacer' }),
         el('span', { class: 'small muted' }, '每次生成都会记一条，方便回头对比'),
       ),
-      records.length ? el('div', {}, ...recordRows) : el('div', { class: 'empty' }, '暂无输出历史。'),
+      historyBody,
     );
   }
 
