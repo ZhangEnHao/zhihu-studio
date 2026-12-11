@@ -78,7 +78,9 @@ export function mountTasksView(ctx: ViewContext): ViewInstance {
       onChange: () => refreshDrawerChrome(),
       onSave: () => save(),
       onCancel: () => closeEditor(),
-      onRecognize: () => recognize(),
+      onRecognize: async () => {
+        await recognize();
+      },
     });
     shell.setBody(editor.body);
     shell.setFooter(editor.footer);
@@ -127,9 +129,21 @@ export function mountTasksView(ctx: ViewContext): ViewInstance {
   // ---------------------------------------------------------------- 动作
   async function save(): Promise<void> {
     if (!draft || busy) return;
+
+    // 没识别过（书名为空）就先识别：否则会存下一个没有书名的任务，列表只能显示「未命名」
+    const needsRecognize = !draft.displayName && Boolean((draft.config.target ?? '').trim());
+    if (!draft.displayName && !(draft.config.target ?? '').trim()) {
+      ctx.toast('先填知乎链接或昵称，再保存', 'warn');
+      return;
+    }
+    if (needsRecognize) {
+      const recognized = await recognize({ closeAfter: false });
+      if (!recognized) return; // 识别失败：不保存，抽屉留着让用户改链接
+    }
+
     busy = true;
     try {
-      const saved = await api.saveTask(draft.toPayload());
+      const saved = await api.saveTask(draft!.toPayload());
       // **保存后不关闭、不清空**：把草稿换成服务端返回的版本（含 id），继续留在抽屉里
       draft = TaskDraft.fromSaved(saved);
       editor?.sync();
@@ -146,12 +160,18 @@ export function mountTasksView(ctx: ViewContext): ViewInstance {
     }
   }
 
-  async function recognize(): Promise<void> {
-    if (!draft || busy) return;
+  /**
+   * 识别链接。
+   *
+   * 返回是否成功——「保存」在没有书名时要先靠它拿书名，失败就不能继续保存。
+   * `closeAfter` 为真时识别成功后关闭抽屉（用户手动点「识别链接」的期望：识别完就收起）。
+   */
+  async function recognize(options: { closeAfter?: boolean } = {}): Promise<boolean> {
+    if (!draft || busy) return false;
     const target = (draft.config.target ?? '').trim();
     if (!target) {
       ctx.toast('先填知乎链接或昵称，再点「识别链接」', 'warn');
-      return;
+      return false;
     }
     busy = true;
     try {
@@ -180,12 +200,18 @@ export function mountTasksView(ctx: ViewContext): ViewInstance {
       const bookName = draft.displayName;
       ctx.toast(
         bookName
-          ? `识别到作者：${profile.screenName}（书名：${bookName}${draft.persisted ? '，已保存' : '，记得保存'}）`
+          ? `识别到作者：${profile.screenName}（书名：${bookName}${draft.persisted ? '，已保存' : ''}）`
           : `识别到作者：${profile.screenName}`,
         'info',
       );
+
+      // 识别成功的收尾：默认关掉抽屉（用户要的结果已经拿到了）
+      if (options.closeAfter !== false) closeEditor();
+      return true;
     } catch (error) {
+      // 识别失败：抽屉保持打开、草稿保留，提示可读的原因
       ctx.toast(`识别失败：${(error as Error).message}`, 'error');
+      return false;
     } finally {
       busy = false;
     }

@@ -308,9 +308,10 @@ test('任务视图：新建任务里填的链接会被保存（回归：识别�
   const saveButton = editor.querySelectorAll('button').find((button) => button.textContent === '保存');
   assert.ok(saveButton, '应有保存按钮');
   saveButton.fire('click');
-  await sleep(20);
+  await sleep(80);
 
-  const saved = posted.find((entry) => entry.key === 'POST /api/tasks');
+  // 没识别过就保存：会先识别，再保存（书名不为空）
+  const saved = posted.filter((entry) => entry.key === 'POST /api/tasks').pop();
   assert.ok(saved, '应该发出保存请求');
   const payload = saved.body as { target: string; imageMode: string; kinds: string[] };
   assert.equal(payload.target, target, '保存的应该是输入框里刚填的链接');
@@ -325,38 +326,35 @@ test('任务视图：新建任务里填的链接会被保存（回归：识别�
 });
 
 test('任务视图：识别链接后书名按「昵称的知乎文集」自动填充', async () => {
+  store.setTasks(taskSnapshot as never);
   const view = views.tasks.mountTasksView(ctx as never);
   const element = asElement(view.root);
   view.update((store as unknown as { state: never }).state);
-  const editor = openNewTask(element);
+  const drawer = openNewTask(element);
 
-  const targetInput = editor.querySelector('[data-field="target"]');
+  const targetInput = drawer.querySelector('[data-field="target"]');
   assert.ok(targetInput);
   (targetInput as unknown as { value: string }).value = 'Solana';
   targetInput.fire('input');
 
-  // 抽屉里的识别按钮（列表行上还有同名的按钮，这里只在抽屉里找）
-  const recognizeButton = editor
+  const recognizeButton = drawer
     .querySelectorAll('button')
     .find((button) => button.textContent === '识别链接');
   assert.ok(recognizeButton, '抽屉里应有识别链接按钮');
   recognizeButton.fire('click');
-  await sleep(20);
+  await sleep(40);
 
-  const panelAfter = element.querySelector('[data-drawer="panel"]') as StubElement;
-  const nameInput = panelAfter.querySelector('[data-field="name"]');
-  assert.ok(nameInput, '应有书名输入框');
-  assert.equal(nameInput.getAttribute('value'), 'Solana的知乎文集', '书名默认 = 昵称 + 的知乎 + 文集');
+  // 识别成功会关掉抽屉；书名的填充结果通过「保存时报出的 payload」来验证
+  assert.equal(element.querySelectorAll('[data-drawer="panel"]').length, 0, '识别成功后抽屉应关闭');
+  const recognized = posted.filter((entry) => entry.key === 'POST /api/tasks').pop();
+  assert.ok(recognized, '识别后应有保存动作（新建任务识别后由保存落库）');
+  assert.equal(
+    (recognized?.body as Record<string, unknown>).name,
+    'Solana的知乎文集',
+    '书名默认 = 昵称 + 的知乎 + 文集',
+  );
 
-  // 切到「只抓回答」后，书名默认值应跟着变成「回答合集」
-  const typeSelect = panelAfter.querySelector('[data-field="contentType"]');
-  assert.ok(typeSelect, '应有内容类型选择器');
-  (typeSelect as unknown as { value: string }).value = 'answer';
-  typeSelect.fire('change');
-  await sleep(10);
-
-  const nameAfter = panelAfter.querySelector('[data-field="name"]');
-  assert.equal(nameAfter?.getAttribute('value'), 'Solana的知乎回答合集');
+  store.setTasks(taskSnapshot as never);
 });
 
 test('任务视图：已保存的任务识别后，列表标题跟着更新（不再一直「未命名」）', async () => {
@@ -423,6 +421,104 @@ test('任务视图：列表键控复用，状态刷新不重建行 DOM', async (
   assert.equal(rowAfter.querySelector('.task-title-text')?.textContent, '改过的书名', '文本应被 patch');
 
   store.setTasks(taskSnapshot as never);
+});
+
+test('任务视图：识别/保存不会把「抓取与产出」的开关全部勾上', async () => {
+  store.setTasks(taskSnapshot as never);
+  const view = views.tasks.mountTasksView(ctx as never);
+  const element = asElement(view.root);
+  view.update((store as unknown as { state: never }).state);
+
+  element.querySelectorAll('button').find((button) => button.textContent === '编辑')!.fire('click');
+  await sleep(5);
+  const panel = element.querySelector('[data-drawer="panel"]') as StubElement;
+
+  // 关键契约：识别/保存**不改动**这些开关。这里不假设默认值（快照里 withComments/incremental 本来是开的），
+  // 只要求「操作前后勾选数量与状态完全一致」——这才是不把开关误勾上的判据。
+  const checkedState = (root: StubElement): boolean[] =>
+    root
+      .querySelectorAll('.switch')
+      .map((node) => node.querySelector('input')?.getAttribute('checked') !== null);
+  const before = checkedState(panel);
+  assert.ok(before.length >= 6, '应有多个开关');
+
+  // 走一次保存，再检查开关状态没被这次操作改掉
+  panel.querySelectorAll('button').find((button) => button.textContent === '保存')!.fire('click');
+  await sleep(40);
+
+  const panelAfter = element.querySelector('[data-drawer="panel"]') as StubElement;
+  const after = checkedState(panelAfter);
+  assert.deepEqual(after, before, `保存不该改动「抓取与产出」的开关，改前 ${JSON.stringify(before)}、改后 ${JSON.stringify(after)}`);
+
+  store.setTasks(taskSnapshot as never);
+});
+
+test('任务视图：没识别过就点保存，会先识别再保存（任务名不为空）', async () => {
+  const unnamed = { ...taskSnapshot.tasks[0]!.config, name: '', authorName: '' };
+  store.setTasks({ tasks: [{ config: unnamed, runtime: taskSnapshot.tasks[0]!.runtime }], activeRun: null } as never);
+
+  const view = views.tasks.mountTasksView(ctx as never);
+  const element = asElement(view.root);
+  view.update((store as unknown as { state: never }).state);
+
+  element.querySelectorAll('button').find((button) => button.textContent === '编辑')!.fire('click');
+  await sleep(5);
+  const panel = element.querySelector('[data-drawer="panel"]') as StubElement;
+
+  posted.length = 0;
+  panel.querySelectorAll('button').find((button) => button.textContent === '保存')!.fire('click');
+  await sleep(80);
+
+  assert.ok(
+    posted.some((entry) => /\/recognize$/.test(entry.key)),
+    '没识别过就保存时应先调用识别',
+  );
+  const saved = posted.filter((entry) => entry.key === 'POST /api/tasks').pop();
+  assert.ok(saved, '识别后应完成保存');
+  assert.equal((saved?.body as Record<string, unknown>).name, 'Solana的知乎文集', '保存的任务不应是空书名');
+
+  store.setTasks(taskSnapshot as never);
+});
+
+test('任务视图：识别成功关闭抽屉；识别失败保持打开并提示', async () => {
+  store.setTasks(taskSnapshot as never);
+  const view = views.tasks.mountTasksView(ctx as never);
+  const element = asElement(view.root);
+  view.update((store as unknown as { state: never }).state);
+
+  element.querySelectorAll('button').find((button) => button.textContent === '编辑')!.fire('click');
+  await sleep(5);
+  let panel = element.querySelector('[data-drawer="panel"]') as StubElement;
+  panel.querySelectorAll('button').find((button) => button.textContent === '识别链接')!.fire('click');
+  await sleep(40);
+  assert.equal(element.querySelectorAll('[data-drawer="panel"]').length, 0, '识别成功后抽屉应关闭');
+
+  // 让识别失败
+  const globalAny = globalThis as unknown as Record<string, unknown>;
+  const original = globalAny.fetch;
+  globalAny.fetch = async () =>
+    ({
+      ok: true,
+      status: 200,
+      json: async () => ({ ok: false, error: { code: 'ENGINE_TIMEOUT', message: '引擎超时' } }),
+      text: async () => '',
+    }) as unknown as Response;
+
+  try {
+    element.querySelectorAll('button').find((button) => button.textContent === '编辑')!.fire('click');
+    await sleep(5);
+    panel = element.querySelector('[data-drawer="panel"]') as StubElement;
+    const before = toasts.length;
+    panel.querySelectorAll('button').find((button) => button.textContent === '识别链接')!.fire('click');
+    await sleep(50);
+
+    assert.ok(element.querySelectorAll('[data-drawer="panel"]').length > 0, '识别失败时抽屉应保持打开');
+    assert.ok(toasts.length > before, '识别失败应有提示');
+    assert.match(toasts[toasts.length - 1] ?? '', /识别失败/);
+  } finally {
+    globalAny.fetch = original;
+    store.setTasks(taskSnapshot as never);
+  }
 });
 
 test('日志视图：控制台渲染 + 过滤 + 清空', async () => {

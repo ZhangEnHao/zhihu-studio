@@ -192,7 +192,8 @@ export function createTaskEditor(draft: TaskDraft, handlers: TaskEditorHandlers)
       type: 'number',
       value: value === null || value === undefined ? '' : String(value),
       placeholder,
-      width: '110px',
+      // 不再给固定 110px：数值框跟着栅格走，标签和提示才不会挤成两行
+      width: '100%',
       onChange: (raw) => {
         const trimmed = raw.trim();
         apply(trimmed ? Number(trimmed) : null);
@@ -232,13 +233,17 @@ export function createTaskEditor(draft: TaskDraft, handlers: TaskEditorHandlers)
     }),
   );
 
+  // 一行一个字段：抽屉再宽也经不住两列长标签 + 长输入框，挤在一起就折行了
   const body = el(
     'div',
     { class: 'task-editor' },
-    el('div', { class: 'grid-2' }, targetField.root, nameField.root),
-    el('div', { class: 'grid-3' }, authorField.root, typeField.root, imageField.root),
+    targetField.root,
+    nameField.root,
+    el('div', { class: 'grid-2' }, authorField.root, imageField.root),
+    typeField.root,
     sortHost,
-    el('div', { class: 'grid-4' }, topField.root, pageField.root, daysField.root, limitField.root),
+    el('div', { class: 'grid-2' }, topField.root, pageField.root),
+    el('div', { class: 'grid-2' }, daysField.root, limitField.root),
     el('div', { class: 'grid-2' }, volumeField.root, taxonomyField.root),
     el(
       'div',
@@ -246,7 +251,7 @@ export function createTaskEditor(draft: TaskDraft, handlers: TaskEditorHandlers)
       el('label', {}, '抓取与产出'),
       el(
         'div',
-        { class: 'row', style: 'flex-wrap:wrap;gap:14px' },
+        { class: 'switch-grid' },
         flag('抓评论（只统计/保留按任务配置）', 'withComments').root,
         flag('平铺（不分类）', 'flat').root,
         flag('用分类表接管分类', 'useTaxonomy').root,
@@ -274,12 +279,8 @@ export function createTaskEditor(draft: TaskDraft, handlers: TaskEditorHandlers)
     typeField.setValue(contentTypeId(draft.config.kinds));
     imageField.setValue(draft.config.imageMode);
     nameField.input.setAttribute('placeholder', defaultBookTitle(draft.profile?.screenName ?? '昵称', draft.config.kinds));
-    // 其它字段按当前草稿回写（用 tagName 判断，不依赖浏览器全局构造器）
-    for (const handle of fields) {
-      const node = handle.input;
-      const value = node.tagName === 'SELECT' ? (node as HTMLSelectElement).value : (node as HTMLInputElement).value;
-      handle.setValue(value);
-    }
+    // 注意：**不要**在这里遍历 fields 再按 input.value 回写一遍。
+    // checkbox 的 value 恒为 "on"（真值），那样回写会把「抓取与产出」的所有开关全部勾上。
   }
 
   return { body, footer, sync };
