@@ -38,6 +38,8 @@ win:
   target:
     - target: nsis
       arch: [x64]
+  # exe 与桌面/开始菜单快捷方式的图标都取自这里（多尺寸 ico）
+  icon: desktop/build/icon.ico
   artifactName: '${productName}-${version}-win-${arch}.${ext}'
 
 nsis:
@@ -46,9 +48,13 @@ nsis:
   allowToChangeInstallationDirectory: true
   shortcutName: 知乎文集工作台
   createDesktopShortcut: true
+  # 让快捷方式明确带上应用图标（不设也会继承 exe 图标，写出来更稳）
+  installerIcon: desktop/build/icon.ico
+  uninstallerIcon: desktop/build/icon.ico
 
 mac:
   category: public.app-category.productivity
+  icon: desktop/build/icon.icns
   target:
     # Intel 与 Apple Silicon 都要出包（用户明确要求支持 Intel）
     - target: dmg
@@ -62,3 +68,4 @@ dmg:
 linux:
   target: [AppImage]
   category: Utility
+  icon: desktop/build/icon.png

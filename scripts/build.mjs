@@ -11,7 +11,8 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const assets = ['index.html', 'styles.css'];
+// 前端静态资源：index.html / 样式表 / 页签图标（图标由 scripts/make-icons.py 生成）
+const assets = ['index.html', 'styles.css', 'favicon.png'];
 
 function main() {
   const tsc = path.join(root, 'node_modules', 'typescript', 'bin', 'tsc');
@@ -29,7 +30,13 @@ function main() {
   const webDist = path.join(root, 'dist', 'web');
   fs.mkdirSync(webDist, { recursive: true });
   for (const asset of assets) {
-    fs.copyFileSync(path.join(webSource, asset), path.join(webDist, asset));
+    // 页签图标来自 desktop/build（图标只维护一份，避免两处各存一张图）
+    const from = asset === 'favicon.png' ? path.join(root, 'desktop', 'build', asset) : path.join(webSource, asset);
+    if (!fs.existsSync(from)) {
+      console.warn(`· 跳过缺失的静态资源：${path.relative(root, from)}（先跑 npm run icons）`);
+      continue;
+    }
+    fs.copyFileSync(from, path.join(webDist, asset));
   }
   console.log(`· 前端资源已拷贝到 ${path.relative(root, webDist)}`);
 

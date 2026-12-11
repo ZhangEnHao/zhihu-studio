@@ -7,10 +7,20 @@
  */
 const { app, BrowserWindow, shell, dialog } = require('electron');
 const { spawn } = require('node:child_process');
+const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
 
 const HOST_ENTRY = path.join(__dirname, '..', 'dist', 'host', 'main.js');
+/**
+ * 应用图标（窗口 / 任务栏 / 快捷方式）。
+ *
+ * 打包后 icon.ico 已嵌进 exe（electron-builder 用 desktop/build/icon.*），
+ * 但**开发模式**（`node desktop/dev.cjs`）没有 exe 图标可继承，必须显式给 BrowserWindow，
+ * 否则任务栏显示的是 Electron 默认的原子图标。
+ */
+const ICON_PNG = path.join(__dirname, 'build', 'icon.png');
+const ICON_ICO = path.join(__dirname, 'build', 'icon.ico');
 let serverProcess = null;
 let serverUrl = null;
 
@@ -61,6 +71,8 @@ async function createWindow() {
     title: '知乎文集工作台',
     backgroundColor: '#f5f6f8',
     autoHideMenuBar: true,
+    // Linux 与开发模式靠它显示图标；Windows 打包后以 exe 内嵌图标为准
+    icon: fs.existsSync(ICON_ICO) ? ICON_ICO : ICON_PNG,
     webPreferences: { contextIsolation: true, nodeIntegration: false },
   });
 
@@ -83,6 +95,12 @@ async function createWindow() {
     return { action: 'deny' };
   });
   return window;
+}
+
+// Windows 任务栏/开始菜单按 AppUserModelID 归组：不设的话，快捷方式与运行中的窗口
+// 会被当成两个不同的应用（固定到任务栏后图标对不上）。必须与 electron-builder 的 appId 一致。
+if (process.platform === 'win32') {
+  app.setAppUserModelId('online.yaozeyuan.zhihu-studio');
 }
 
 app.whenReady().then(async () => {

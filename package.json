@@ -14,6 +14,7 @@
   },
   "scripts": {
     "build": "node scripts/build.mjs",
+    "icons": "python scripts/make-icons.py && node scripts/make-icns.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "start": "node dist/host/main.js",
     "dev": "node dist/host/main.js --dev",

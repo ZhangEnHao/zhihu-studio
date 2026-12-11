@@ -63,13 +63,30 @@ pnpm start -- --data-dir D:\zhihu-data
 
 ```bash
 pnpm add -D electron electron-builder   # 可选依赖，装不上不影响方式 A
-pnpm run desktop                      # 开发模式起窗口
-pnpm run pack:win                     # Windows 安装包（x64）
-pnpm run pack:mac                     # macOS dmg（x64 + arm64）
+pnpm run icons                         # 生成应用图标（desktop/build/*，已入仓，改了设计才需要重跑）
+pnpm run desktop                       # 开发模式起窗口
+pnpm run pack:win                      # Windows 安装包（x64）
+pnpm run pack:mac                      # macOS dmg（x64 + arm64）
 ```
 
 > 本仓库环境无法下载 Electron 二进制，所以**桌面外壳已配置但未在此环境构建**；
 > 方式 A 已完整验证可用。
+
+#### 图标
+
+`desktop/build/` 是本应用的图标目录（electron-builder 的 `buildResources`）：
+
+| 文件 | 用途 |
+|---|---|
+| `icon.ico` | Windows：exe 图标、安装包、桌面/开始菜单快捷方式 |
+| `icon.icns` | macOS：.app 与 dmg |
+| `icon.png`（1024） | 通用入口、Linux、开发模式下的窗口图标 |
+| `icon-<n>.png` | 512/256/128/64/48/32/16，按需取用 |
+| `favicon.png` | 浏览器模式（方式 A）的页签图标，构建时拷到 `dist/web/` |
+
+图标是画出来的自家标识（知乎蓝圆角底 + 白色「知」+ 底部册页线），**不是**知乎官方 Logo 原图——
+那是它的商标，跟着本工具分发不合适。想换成自己的图，直接替换 `desktop/build/icon.png`
+并重跑 `pnpm run icons` 即可（脚本会重新生成全部尺寸）。
 
 ---
 
