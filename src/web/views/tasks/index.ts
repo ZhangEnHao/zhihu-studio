@@ -62,6 +62,14 @@ export function mountTasksView(ctx: ViewContext): ViewInstance {
       drawer = createDrawer(root, {
         // 关掉抽屉不丢草稿：再次点「编辑」还接着改；想丢弃请点「取消」
         onClose: () => undefined,
+        // 表单里是用户正在填的东西：点遮罩 / 按 ESC 都不该关（误触就白填了）
+        closeOnOverlay: false,
+        closeOnEscape: false,
+        // 但「×」和「取消」是显式动作：有未保存修改时先确认一次
+        canClose: () => {
+          if (!draft?.dirty) return true;
+          return window.confirm('放弃未保存的修改？');
+        },
         label: '任务配置',
       });
     }
@@ -108,16 +116,17 @@ export function mountTasksView(ctx: ViewContext): ViewInstance {
 
   function buildFooter(): HTMLElement[] {
     if (!draft) return [];
+    // 识别/保存进行中：按钮禁用，避免连点重复请求（识别本身要打知乎接口）
     return [
-      createButton('识别链接', { variant: 'ghost', onClick: () => void recognize() }),
-      createButton('保存', { variant: 'primary', onClick: () => void save() }),
+      createButton('识别链接', { variant: 'ghost', disabled: busy, onClick: () => void recognize() }),
+      createButton('保存', { variant: 'primary', disabled: busy, onClick: () => void save() }),
       createButton('取消', { variant: 'ghost', onClick: () => closeEditor() }),
     ];
   }
 
-  /** 关掉抽屉但保留草稿；再次「编辑」同一个任务会带着未保存改动回来。 */
+  /** 用户显式关闭（取消 / ×）：走守卫，有未保存修改会先确认。 */
   function closeEditor(): void {
-    drawer?.close();
+    drawer?.requestClose();
   }
 
   function dropDraft(): void {
@@ -137,22 +146,25 @@ export function mountTasksView(ctx: ViewContext): ViewInstance {
       return;
     }
     if (needsRecognize) {
-      const recognized = await recognize({ closeAfter: false });
+      const recognized = await recognize();
       if (!recognized) return; // 识别失败：不保存，抽屉留着让用户改链接
     }
 
     busy = true;
     try {
       const saved = await api.saveTask(draft!.toPayload());
-      // **保存后不关闭、不清空**：把草稿换成服务端返回的版本（含 id），继续留在抽屉里
-      draft = TaskDraft.fromSaved(saved);
+      // 保存成功 = 这一轮编辑结束：原地采纳服务端结果（不清空草稿、不换对象），然后收起抽屉
+      draft!.adopt(saved);
       editor?.sync();
-      refreshDrawerChrome();
       // 立刻反映到列表（不等下一次拉取），随后再全量刷新一次保证与服务端一致
       store.upsertTask(saved);
       ctx.toast('任务已保存', 'info');
       await ctx.refresh();
       renderRows(currentTasks());
+      // 关闭前把 draft 清掉：此时没有「未保存修改」，不该弹确认框
+      draft = null;
+      editor = null;
+      drawer?.close();
     } catch (error) {
       ctx.toast((error as Error).message, 'error');
     } finally {
@@ -164,9 +176,10 @@ export function mountTasksView(ctx: ViewContext): ViewInstance {
    * 识别链接。
    *
    * 返回是否成功——「保存」在没有书名时要先靠它拿书名，失败就不能继续保存。
-   * `closeAfter` 为真时识别成功后关闭抽屉（用户手动点「识别链接」的期望：识别完就收起）。
+   * **识别成功后抽屉保持打开**：用户通常识别完还要核对/改参数再保存，
+   * 关掉抽屉会让「识别」变成一次白跑的往返。
    */
-  async function recognize(options: { closeAfter?: boolean } = {}): Promise<boolean> {
+  async function recognize(): Promise<boolean> {
     if (!draft || busy) return false;
     const target = (draft.config.target ?? '').trim();
     if (!target) {
@@ -174,6 +187,8 @@ export function mountTasksView(ctx: ViewContext): ViewInstance {
       return false;
     }
     busy = true;
+    refreshDrawerChrome();
+    editor?.setRecognition('busy', '正在识别作者…');
     try {
       const profile = await api.recognize(draft.config.id, target);
       draft.applyProfile(profile);
@@ -187,7 +202,8 @@ export function mountTasksView(ctx: ViewContext): ViewInstance {
         const serverTask = currentState()?.tasks.tasks.find((entry) => entry.config.id === draft?.config.id)?.config;
         const base = serverTask ?? draft.config;
         const saved = await api.saveTask({ ...base, ...draft.recognitionPatch() });
-        draft = TaskDraft.fromSaved(saved);
+        // 原地采纳：表单组件持有的是这个草稿对象，不能换成新实例
+        draft.adopt(saved);
         draft.profile = profile;
         editor?.sync();
         refreshDrawerChrome();
@@ -198,22 +214,25 @@ export function mountTasksView(ctx: ViewContext): ViewInstance {
       }
 
       const bookName = draft.displayName;
+      editor?.setRecognition(
+        'ok',
+        bookName ? `已识别：${profile.screenName}（书名：${bookName}）` : `已识别：${profile.screenName}`,
+      );
       ctx.toast(
-        bookName
-          ? `识别到作者：${profile.screenName}（书名：${bookName}${draft.persisted ? '，已保存' : ''}）`
-          : `识别到作者：${profile.screenName}`,
+        bookName ? `识别到作者：${profile.screenName}（书名：${bookName}）` : `识别到作者：${profile.screenName}`,
         'info',
       );
-
-      // 识别成功的收尾：默认关掉抽屉（用户要的结果已经拿到了）
-      if (options.closeAfter !== false) closeEditor();
+      // **识别成功不关抽屉**：用户通常还要核对/改参数再保存，关掉等于白跑一次往返
       return true;
     } catch (error) {
-      // 识别失败：抽屉保持打开、草稿保留，提示可读的原因
-      ctx.toast(`识别失败：${(error as Error).message}`, 'error');
+      // 识别失败：抽屉保持打开、草稿保留，并把原因写在表单顶部（不只靠角落 toast）
+      const message = (error as Error).message;
+      editor?.setRecognition('error', `识别失败：${message}`);
+      ctx.toast(`识别失败：${message}`, 'error');
       return false;
     } finally {
       busy = false;
+      refreshDrawerChrome(); // 恢复按钮可用状态
     }
   }
 

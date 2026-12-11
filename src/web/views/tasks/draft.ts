@@ -48,12 +48,15 @@ export class TaskDraft {
   /** 书名是否被用户手改过：改过就不再被「昵称 + 内容类型」的默认值覆盖。 */
   nameTouched: boolean;
   /** 是否已经落库（决定识别后要不要顺手把书名/链接存回去）。 */
-  readonly persisted: boolean;
+  persisted: boolean;
+  /** 打开/保存那一刻的快照，用来判断「有没有未保存的修改」。 */
+  private baseline: string;
 
   constructor(config: TaskConfig, persisted: boolean) {
     this.config = { ...config, sort: (config.sort ?? []).map((rule) => ({ ...rule })) };
     this.persisted = persisted;
     this.nameTouched = Boolean(normalizeBookName(config.name));
+    this.baseline = this.snapshot();
   }
 
   static fromSaved(task: TaskConfig): TaskDraft {
@@ -62,6 +65,33 @@ export class TaskDraft {
 
   static createNew(): TaskDraft {
     return new TaskDraft(blankTask(), false);
+  }
+
+  private snapshot(): string {
+    return JSON.stringify(this.config);
+  }
+
+  /** 有没有未保存的修改（关抽屉前用来决定要不要确认）。 */
+  get dirty(): boolean {
+    return this.snapshot() !== this.baseline;
+  }
+
+  /** 把当前值记为已保存基线（保存成功后调用）。 */
+  markClean(): this {
+    this.baseline = this.snapshot();
+    return this;
+  }
+
+  /**
+   * 采纳服务端返回的任务（保存/识别之后）。
+   *
+   * **原地更新**而不是新建一个草稿：表单组件是拿着这个对象建的，换对象会让它后面的
+   * 编辑落到旧实例上（界面看着在改，实际改的是一份孤儿数据）。
+   */
+  adopt(saved: TaskConfig): this {
+    this.config = { ...saved, sort: (saved.sort ?? []).map((rule) => ({ ...rule })) };
+    this.persisted = true;
+    return this.markClean();
   }
 
   /** 局部改值（返回 this，便于链式调用）。 */

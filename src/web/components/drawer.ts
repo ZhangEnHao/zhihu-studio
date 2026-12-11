@@ -16,8 +16,20 @@
 import { el, fill, on } from '../dom.js';
 
 export interface DrawerOptions {
-  /** 关闭时回调（ESC / 遮罩 / 关闭按钮都会走这里）。 */
+  /** 抽屉真正关掉之后回调。 */
   onClose?: () => void;
+  /**
+   * 关闭前的守卫：返回 false 就不关（例如「有未保存修改，确认一下」）。
+   * 只有显式关闭动作（× / 取消）会走它；误触类动作在下面两个开关里直接禁用。
+   */
+  canClose?: () => boolean;
+  /**
+   * 点遮罩是否关闭，默认 **false**。
+   * 表单抽屉装着用户正在填的内容，误点一下就丢了，产品上不能这么做。
+   */
+  closeOnOverlay?: boolean;
+  /** 按 ESC 是否关闭，默认 **false**（同上：避免手一抖丢输入）。 */
+  closeOnEscape?: boolean;
   /** 无障碍标签，默认用标题。 */
   label?: string;
 }
@@ -29,7 +41,13 @@ export interface DrawerHandle {
   setBody(body: HTMLElement): void;
   setFooter(buttons: HTMLElement[]): void;
   setTitle(title: string, subtitle?: string): void;
+  /** 直接关闭（不询问守卫）：给「保存成功后收起」这类内部流程用。 */
   close(): void;
+  /**
+   * 请求关闭：会先过 `canClose` 守卫（有未保存修改时可拦下来）。
+   * 「取消」「×」这类用户显式动作走这里。
+   */
+  requestClose(): void;
   isOpen(): boolean;
   destroy(): void;
 }
@@ -97,16 +115,19 @@ export function createDrawer(host: HTMLElement, options: DrawerOptions = {}): Dr
       );
 
       overlay = el('div', { class: 'drawer-overlay', 'data-drawer': 'overlay' }, panel);
-      // 点遮罩关闭；点面板内部不关（stopPropagation 会挡掉语义，这里用 target 判断更稳）
+      // 点遮罩默认**不关**（表单里是用户正在填的内容）；需要时用 closeOnOverlay 打开。
+      // 点面板内部永远不关，这里用 target 判断而不是 stopPropagation，语义更稳。
       on(overlay, 'mousedown', (event) => {
-        if (event.target === overlay) requestClose();
+        if (event.target !== overlay) return;
+        if (!options.closeOnOverlay) return;
+        requestClose();
       });
 
       keyHandler = (event: KeyboardEvent) => {
-        if (event.key === 'Escape') {
-          event.preventDefault();
-          requestClose();
-        }
+        if (event.key !== 'Escape') return;
+        if (!options.closeOnEscape) return; // 默认不响应 ESC：避免手一抖把正在填的表单关掉
+        event.preventDefault();
+        requestClose();
       };
       document.addEventListener('keydown', keyHandler);
       host.append(overlay);
@@ -121,7 +142,9 @@ export function createDrawer(host: HTMLElement, options: DrawerOptions = {}): Dr
     if (footerHost) fill(footerHost, ...(config.footer ?? []));
   }
 
+  /** 显式关闭（× / 取消）：先问守卫，同意了才关。 */
   function requestClose(): void {
+    if (options.canClose && !options.canClose()) return;
     close();
     options.onClose?.();
   }
@@ -148,6 +171,7 @@ export function createDrawer(host: HTMLElement, options: DrawerOptions = {}): Dr
       }
     },
     close,
+    requestClose,
     isOpen: () => Boolean(overlay),
     destroy: () => close(),
   };

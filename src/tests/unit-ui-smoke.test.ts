@@ -318,11 +318,17 @@ test('任务视图：新建任务里填的链接会被保存（回归：识别�
   assert.equal(payload.imageMode, 'original', '图片质量默认原图');
   assert.deepEqual(payload.kinds, ['answer', 'article'], '默认内容类型 = 回答 + 文章（文集）');
 
-  // 保存后抽屉不关、数据不清空（此前保存即消失，看着像丢了数据）
+  // 保存成功即结束这轮编辑：抽屉收起，回到列表看结果
   const panelAfter = element.querySelector('[data-drawer="panel"]');
-  assert.ok(panelAfter, '保存后抽屉应保持打开');
-  const targetAfter = panelAfter?.querySelector('[data-field="target"]');
-  assert.equal((targetAfter as unknown as { value: string } | null)?.value, target, '保存后输入框里的值不应被清空');
+  assert.equal(panelAfter, null, '保存成功后抽屉应收起');
+
+  // 列表里出现保存后的任务（标题带书名，不再是「未命名」）
+  const rowsAfter = element.querySelectorAll('.task-row');
+  assert.ok(rowsAfter.length >= 1, '保存后列表应有任务行');
+  assert.ok(
+    rowsAfter.some((row) => /Solana的知乎文集/.test(row.querySelector('.task-title-text')?.textContent ?? '')),
+    '列表应显示保存后的书名',
+  );
 });
 
 test('任务视图：识别链接后书名按「昵称的知乎文集」自动填充', async () => {
@@ -344,15 +350,13 @@ test('任务视图：识别链接后书名按「昵称的知乎文集」自动�
   recognizeButton.fire('click');
   await sleep(40);
 
-  // 识别成功会关掉抽屉；书名的填充结果通过「保存时报出的 payload」来验证
-  assert.equal(element.querySelectorAll('[data-drawer="panel"]').length, 0, '识别成功后抽屉应关闭');
-  const recognized = posted.filter((entry) => entry.key === 'POST /api/tasks').pop();
-  assert.ok(recognized, '识别后应有保存动作（新建任务识别后由保存落库）');
-  assert.equal(
-    (recognized?.body as Record<string, unknown>).name,
-    'Solana的知乎文集',
-    '书名默认 = 昵称 + 的知乎 + 文集',
-  );
+  // 识别成功**不关**抽屉：用户还要核对参数再保存
+  const panelAfterRecognize = element.querySelector('[data-drawer="panel"]') as StubElement;
+  assert.ok(panelAfterRecognize, '识别成功后抽屉应保持打开');
+  const recognizedName = panelAfterRecognize.querySelector('[data-field="name"]');
+  assert.equal(recognizedName?.getAttribute('value'), 'Solana的知乎文集', '书名默认 = 昵称 + 的知乎 + 文集');
+  const bar = panelAfterRecognize.querySelector('[data-recognition]');
+  assert.equal(bar?.getAttribute('data-recognition'), 'ok', '抽屉里应显示识别成功');
 
   store.setTasks(taskSnapshot as never);
 });
@@ -433,8 +437,9 @@ test('任务视图：识别/保存不会把「抓取与产出」的开关全部�
   await sleep(5);
   const panel = element.querySelector('[data-drawer="panel"]') as StubElement;
 
-  // 关键契约：识别/保存**不改动**这些开关。这里不假设默认值（快照里 withComments/incremental 本来是开的），
-  // 只要求「操作前后勾选数量与状态完全一致」——这才是不把开关误勾上的判据。
+  // 关键契约：识别**不改动**这些开关。这里不假设默认值（快照里 withComments/incremental 本来是开的），
+  // 只要求「识别前后勾选状态完全一致」——这才是不把开关误勾上的判据。
+  // （用识别而不是保存来验证：保存成功会收起抽屉，那时已经无从检查表单。）
   const checkedState = (root: StubElement): boolean[] =>
     root
       .querySelectorAll('.switch')
@@ -442,13 +447,13 @@ test('任务视图：识别/保存不会把「抓取与产出」的开关全部�
   const before = checkedState(panel);
   assert.ok(before.length >= 6, '应有多个开关');
 
-  // 走一次保存，再检查开关状态没被这次操作改掉
-  panel.querySelectorAll('button').find((button) => button.textContent === '保存')!.fire('click');
-  await sleep(40);
+  panel.querySelectorAll('button').find((button) => button.textContent === '识别链接')!.fire('click');
+  await sleep(50);
 
   const panelAfter = element.querySelector('[data-drawer="panel"]') as StubElement;
+  assert.ok(panelAfter, '识别后抽屉应仍打开');
   const after = checkedState(panelAfter);
-  assert.deepEqual(after, before, `保存不该改动「抓取与产出」的开关，改前 ${JSON.stringify(before)}、改后 ${JSON.stringify(after)}`);
+  assert.deepEqual(after, before, `识别不该改动「抓取与产出」的开关，改前 ${JSON.stringify(before)}、改后 ${JSON.stringify(after)}`);
 
   store.setTasks(taskSnapshot as never);
 });
@@ -480,18 +485,11 @@ test('任务视图：没识别过就点保存，会先识别再保存（任务�
   store.setTasks(taskSnapshot as never);
 });
 
-test('任务视图：识别成功关闭抽屉；识别失败保持打开并提示', async () => {
+test('任务视图：识别失败保持抽屉打开，并在抽屉里与提示条上说明原因', async () => {
   store.setTasks(taskSnapshot as never);
   const view = views.tasks.mountTasksView(ctx as never);
   const element = asElement(view.root);
   view.update((store as unknown as { state: never }).state);
-
-  element.querySelectorAll('button').find((button) => button.textContent === '编辑')!.fire('click');
-  await sleep(5);
-  let panel = element.querySelector('[data-drawer="panel"]') as StubElement;
-  panel.querySelectorAll('button').find((button) => button.textContent === '识别链接')!.fire('click');
-  await sleep(40);
-  assert.equal(element.querySelectorAll('[data-drawer="panel"]').length, 0, '识别成功后抽屉应关闭');
 
   // 让识别失败
   const globalAny = globalThis as unknown as Record<string, unknown>;
@@ -507,7 +505,7 @@ test('任务视图：识别成功关闭抽屉；识别失败保持打开并提�
   try {
     element.querySelectorAll('button').find((button) => button.textContent === '编辑')!.fire('click');
     await sleep(5);
-    panel = element.querySelector('[data-drawer="panel"]') as StubElement;
+    const panel = element.querySelector('[data-drawer="panel"]') as StubElement;
     const before = toasts.length;
     panel.querySelectorAll('button').find((button) => button.textContent === '识别链接')!.fire('click');
     await sleep(50);
@@ -515,8 +513,80 @@ test('任务视图：识别成功关闭抽屉；识别失败保持打开并提�
     assert.ok(element.querySelectorAll('[data-drawer="panel"]').length > 0, '识别失败时抽屉应保持打开');
     assert.ok(toasts.length > before, '识别失败应有提示');
     assert.match(toasts[toasts.length - 1] ?? '', /识别失败/);
+
+    const bar = panel.querySelector('[data-recognition]');
+    assert.equal(bar?.getAttribute('data-recognition'), 'error', '抽屉里应显示识别失败');
+    assert.match(bar?.textContent ?? '', /识别失败/);
   } finally {
     globalAny.fetch = original;
+    store.setTasks(taskSnapshot as never);
+  }
+});
+
+test('任务视图：点遮罩不关闭抽屉（避免误触丢掉正在填的内容）', async () => {
+  store.setTasks(taskSnapshot as never);
+  const view = views.tasks.mountTasksView(ctx as never);
+  const element = asElement(view.root);
+  view.update((store as unknown as { state: never }).state);
+
+  element.querySelectorAll('button').find((button) => button.textContent === '编辑')!.fire('click');
+  await sleep(5);
+  const overlay = element.querySelector('[data-drawer="overlay"]') as StubElement;
+  assert.ok(overlay, '应有遮罩');
+
+  overlay.fire('mousedown');
+  await sleep(5);
+  assert.ok(element.querySelector('[data-drawer="panel"]'), '点遮罩后抽屉应仍打开');
+
+  // 「×」是显式关闭：没有未保存修改时直接关
+  const panel = element.querySelector('[data-drawer="panel"]') as StubElement;
+  panel.querySelectorAll('button').find((button) => button.textContent === '×')!.fire('click');
+  await sleep(5);
+  assert.equal(element.querySelectorAll('[data-drawer="panel"]').length, 0, '点 × 应关闭抽屉');
+
+  store.setTasks(taskSnapshot as never);
+});
+
+test('任务视图：有未保存修改时点「取消」会先确认，选“取消”则留在抽屉里', async () => {
+  store.setTasks(taskSnapshot as never);
+  const view = views.tasks.mountTasksView(ctx as never);
+  const element = asElement(view.root);
+  view.update((store as unknown as { state: never }).state);
+
+  element.querySelectorAll('button').find((button) => button.textContent === '编辑')!.fire('click');
+  await sleep(5);
+  let panel = element.querySelector('[data-drawer="panel"]') as StubElement;
+
+  // 改一处 → 变成「有未保存修改」
+  const targetInput = panel.querySelector('[data-field="target"]')!;
+  (targetInput as unknown as { value: string }).value = 'https://www.zhihu.com/people/changed';
+  targetInput.fire('input');
+
+  const globalAny = globalThis as unknown as Record<string, unknown>;
+  const originalConfirm = globalAny.confirm;
+  let asked = 0;
+  globalAny.confirm = () => {
+    asked += 1;
+    return false; // 用户选择「不放弃」
+  };
+
+  try {
+    panel.querySelectorAll('button').find((button) => button.textContent === '取消')!.fire('click');
+    await sleep(5);
+    assert.equal(asked, 1, '有未保存修改时应弹一次确认');
+    assert.ok(element.querySelector('[data-drawer="panel"]'), '选择不放弃时抽屉应仍在');
+
+    // 用户确认放弃后才真正关闭
+    globalAny.confirm = () => {
+      asked += 1;
+      return true;
+    };
+    panel = element.querySelector('[data-drawer="panel"]') as StubElement;
+    panel.querySelectorAll('button').find((button) => button.textContent === '取消')!.fire('click');
+    await sleep(5);
+    assert.equal(element.querySelectorAll('[data-drawer="panel"]').length, 0, '确认放弃后应关闭');
+  } finally {
+    globalAny.confirm = originalConfirm;
     store.setTasks(taskSnapshot as never);
   }
 });

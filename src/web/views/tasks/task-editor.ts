@@ -25,6 +25,13 @@ export interface TaskEditorView {
   footer: HTMLElement[];
   /** 外部（识别完成、切换类型后）刷新显示值。 */
   sync(): void;
+  /**
+   * 抽屉内的识别结果条。
+   *
+   * 只靠右下角 toast 不够：抽屉盖住了页面，提示容易被忽略/被自己的滚动挡掉。
+   * 识别结果直接写在表单顶部，用户抬眼就能确认「识别到的是不是这个人」。
+   */
+  setRecognition(state: 'idle' | 'busy' | 'ok' | 'error', message?: string): void;
 }
 
 const SORT_FIELDS: Array<{ value: SortField; label: string }> = [
@@ -233,10 +240,22 @@ export function createTaskEditor(draft: TaskDraft, handlers: TaskEditorHandlers)
     }),
   );
 
+  // 识别结果条：平时不占位（display:none），识别中/成功/失败时出现
+  const recognitionBar = el('div', { class: 'recognition-bar', 'data-recognition': 'idle', style: 'display:none' });
+
+  function setRecognition(state: 'idle' | 'busy' | 'ok' | 'error', message?: string): void {
+    recognitionBar.setAttribute('data-recognition', state);
+    recognitionBar.style.display = state === 'idle' ? 'none' : '';
+    recognitionBar.className = `recognition-bar ${state === 'idle' ? '' : state}`.trim();
+    // 用 replaceChildren 而不是 textContent/replaceWith：最小 DOM 桩也支持它
+    recognitionBar.replaceChildren(el('span', {}, message ?? ''));
+  }
+
   // 一行一个字段：抽屉再宽也经不住两列长标签 + 长输入框，挤在一起就折行了
   const body = el(
     'div',
     { class: 'task-editor' },
+    recognitionBar,
     targetField.root,
     nameField.root,
     el('div', { class: 'grid-2' }, authorField.root, imageField.root),
@@ -283,5 +302,5 @@ export function createTaskEditor(draft: TaskDraft, handlers: TaskEditorHandlers)
     // checkbox 的 value 恒为 "on"（真值），那样回写会把「抓取与产出」的所有开关全部勾上。
   }
 
-  return { body, footer, sync };
+  return { body, footer, sync, setRecognition };
 }

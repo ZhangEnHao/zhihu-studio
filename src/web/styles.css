@@ -341,7 +341,7 @@ body {
   white-space: nowrap;
 }
 .drawer-close { margin-left: auto; font-size: 16px; line-height: 1; padding: 2px 8px; }
-.drawer-body { padding: 14px 16px; overflow: auto; min-height: 0; }
+.drawer-body { padding: 14px 16px 24px; overflow: auto; min-height: 0; }
 .drawer-footer {
   display: flex;
   justify-content: flex-end;
@@ -351,6 +351,21 @@ body {
   background: var(--panel);
 }
 .task-editor { display: flex; flex-direction: column; gap: 12px; }
+/* 识别结果条：贴在表单顶部，成功/失败一眼可见（不依赖右下角 toast） */
+.recognition-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: var(--text);
+}
+.recognition-bar.busy { border-left: 3px solid var(--accent); color: var(--text-dim); }
+.recognition-bar.ok { border-left: 3px solid var(--ok); }
+.recognition-bar.error { border-left: 3px solid var(--err); color: var(--err); }
 /* 开关区：两列网格，长标签也不会把右侧挤出抽屉 */
 .switch-grid {
   display: grid;
