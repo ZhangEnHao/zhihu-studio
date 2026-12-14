@@ -57,3 +57,27 @@ test('连载聚合：单篇也能认出序号，但 1 篇不成簇（回落题�
   const clusters = aggregateSeries(itemsOf([entry as SeriesLabelCase]), 3);
   assert.equal(clusters.size, 0, '只有 1 篇时不许单独成类');
 });
+
+test('连载聚合：两级编号 XXX三1 / XXX三2 解析成层级键，顺序是 三 < 三1 < 三2 < 四', () => {
+  // 两级形态：三1 是「三」下面的第 1 篇。按字典序 "三2" < "四" 会有歧义，
+  // 所以必须解析成数字层级键 [3,1] / [3,2] / [4]，再逐级比较整数。
+  assert.deepEqual(seriesMatch('副业实验三1、先算平台费'), { name: '副业实验', key: [3, 1] });
+  assert.deepEqual(seriesMatch('副业实验三2、再算物流费'), { name: '副业实验', key: [3, 2] });
+
+  const entries = labelled('副业实验');
+  assert.equal(entries.length, 6, '夹具里应有 副业实验 的六篇（一/二/三/三1/三2/四）');
+  const clusters = aggregateSeries(itemsOf(entries), 3);
+  assert.equal(clusters.size, 1);
+  assert.deepEqual(
+    [...clusters.values()][0]?.members.map((member) => member.title),
+    [
+      '副业实验一、先算清楚账',
+      '副业实验二、再谈进货',
+      '副业实验三、最后说复购',
+      '副业实验三1、先算平台费',
+      '副业实验三2、再算物流费',
+      '副业实验四',
+    ],
+    '三1、三2 要排在 三 之后、四 之前',
+  );
+});

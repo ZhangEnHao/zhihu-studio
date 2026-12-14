@@ -52,6 +52,9 @@ export function normalizeSeriesTitle(title: string): string {
   return title ?? '';
 }
 
+/** 两级编号：`前缀 + 三 + 1`，序号后可直接结尾，也可接顿号/逗号/冒号再接小标题。 */
+const LEVEL2 = /^(.+?)\s*([一二三四五六七八九十]{1,3})\s*(\d{1,2})(?:\s*[、，,：:.。]\s*.*)?$/;
+
 /** 一级编号：`前缀 + 一/二/三…`，序号后可直接结尾，也可接顿号/逗号/冒号再接小标题。 */
 const LEVEL1 = /^(.+?)\s*([一二三四五六七八九十]{1,3})\s*(?:[、，,：:.。]\s*(.*))?$/;
 
@@ -59,6 +62,15 @@ const LEVEL1 = /^(.+?)\s*([一二三四五六七八九十]{1,3})\s*(?:[、，,�
 export function seriesMatch(title: string): SeriesMatch | null {
   const text = normalizeSeriesTitle(title).trim();
   if (!text) return null;
+
+  // 两级先试：`三1` 若当一级解析会丢掉「1」，把 三1 / 三2 压成同一篇
+  const level2 = LEVEL2.exec(text);
+  if (level2) {
+    const name = (level2[1] ?? '').trim();
+    const outer = cnNumber(level2[2] ?? '');
+    const inner = Number(level2[3]);
+    if (name.length >= 2 && outer !== null) return { name, key: [outer, inner] };
+  }
 
   const level1 = LEVEL1.exec(text);
   if (level1) {
