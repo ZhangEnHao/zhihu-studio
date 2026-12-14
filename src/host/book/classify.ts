@@ -14,9 +14,17 @@ import path from 'node:path';
 import type { ItemRecord } from '../../shared/contracts.js';
 import { PROJECT_ROOT } from '../config.js';
 import { countOccurrences, plainText } from '../util/text.js';
+import { aggregateSeries, type SeriesCluster } from './series-agg.js';
 
 export const OTHER_TOPIC = '其他';
 export const SERIES_TOPIC = '系列专题';
+/**
+ * 连载名和题材主题名撞名时，题材那个加的后缀（连载优先，题材让路）。
+ *
+ * 为什么需要：连载的名字来自标题前缀，完全可能与 11 个主题之一同名。
+ * 两者同名时目录里会出现两个看起来一样的分类，用户无从分辨。
+ */
+export const NON_SERIES_SUFFIX = '（非连载）';
 /** 归入具体主题所需的最低分（规则文件里的 `minScore` 才是权威值，这里只作默认）。 */
 export const MIN_SCORE = 3;
 
@@ -260,55 +268,67 @@ export interface ClassifyResult {
  *
  * `rules` 由调用方传入（通常是本书的规则：项目自带 + 可选的工作区覆盖），
  * 不传就用当前生效的那份，方便测试与「改完规则立即重排」。
+ *
+ * 顺序是**先聚合连载、再按关键词分题材**：连载里的文章不再参与关键词打分
+ * （产品取舍：同一篇不在目录里出现两次）。
  */
 export function buildTopics(
   items: ItemRecord[],
   minScore?: number,
   rules: ClassifyRules = loadClassifyRules(),
 ): ClassifyResult {
-  const seriesNames = detectSeries(items);
+  const clusters = aggregateSeries(items, seriesMinCount(rules));
+  const clusterOf = new Map<string, SeriesCluster>();
+  for (const cluster of clusters.values()) {
+    for (const member of cluster.members) clusterOf.set(member.id, cluster);
+  }
+
   const byTopic = new Map<string, string[]>();
-  const seriesBucket = new Map<string, Array<[number | null, string]>>();
   const assignments = new Map<string, { topic: string; score: number; series?: string }>();
 
   for (const item of items) {
-    const [name, number] = seriesMarker(item.title ?? '');
-    if (name && seriesNames.has(name)) {
-      const bucket = seriesBucket.get(name) ?? [];
-      bucket.push([number, String(item.id)]);
-      seriesBucket.set(name, bucket);
-      item.series = name;
-      item.seriesNo = number;
+    const id = String(item.id);
+    const cluster = clusterOf.get(id);
+    if (cluster) {
       // 系列内容也要有主题（数据浏览、索引、EPUB 章节页都靠它）
-      item.topic = `${SERIES_TOPIC}/${name}`;
-      assignments.set(String(item.id), { topic: item.topic, score: 0, series: name });
+      item.topic = `${SERIES_TOPIC}/${cluster.name}`;
+      item.series = cluster.name;
+      const key = cluster.members.find((member) => member.id === id)?.key;
+      item.seriesNo = key?.[0] ?? null;
+      assignments.set(id, { topic: item.topic, score: 0, series: cluster.name });
       continue;
     }
     const [topic, score] = classifyText(item.title ?? '', bodyOf(item), minScore, rules);
     item.topic = topic;
-    assignments.set(String(item.id), { topic, score });
+    assignments.set(id, { topic, score });
     const bucket = byTopic.get(topic) ?? [];
-    bucket.push(String(item.id));
+    bucket.push(id);
     byTopic.set(topic, bucket);
   }
 
   const topics: TopicDraft[] = [];
-  for (const [name, rows] of seriesBucket) {
-    rows.sort((a, b) => {
-      const left = a[0] ?? 999;
-      const right = b[0] ?? 999;
-      if (left !== right) return left - right;
-      return a[1].localeCompare(b[1]);
-    });
+  for (const cluster of clusters.values()) {
     topics.push({
-      name: `${SERIES_TOPIC}/${name}`,
-      dir: name,
-      items: rows.map(([, id]) => id),
+      name: `${SERIES_TOPIC}/${cluster.name}`,
+      dir: cluster.name,
+      items: cluster.members.map((member) => member.id),
       kind: 'series',
     });
   }
+
+  // 连载名与主题名撞名时连载优先：题材那个加后缀让路，目录里才分得清
+  const seriesNames = new Set([...clusters.keys()]);
   for (const [name, ids] of byTopic) {
-    topics.push({ name, dir: name, items: ids, kind: 'topic' });
+    const finalName = seriesNames.has(name) ? `${name}${NON_SERIES_SUFFIX}` : name;
+    if (finalName !== name) {
+      for (const id of ids) {
+        const assignment = assignments.get(id);
+        if (assignment) assignment.topic = finalName;
+        const item = items.find((entry) => String(entry.id) === id);
+        if (item) item.topic = finalName;
+      }
+    }
+    topics.push({ name: finalName, dir: finalName, items: ids, kind: 'topic' });
   }
 
   topics.sort((a, b) => {

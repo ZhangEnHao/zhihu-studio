@@ -324,3 +324,52 @@ test('除重：短正文与占位正文不参与判重', () => {
   assert.equal(result.kept.length, 4);
   assert.equal(result.dropped.length, 0);
 });
+
+// ---------------------------------------------------------------- 前置聚合（连载先于题材分类）
+const JOURNAL = '如果自媒体还能赚钱,那我就用100天做一次真实实验';
+
+test('buildTopics：连载先于关键词规则生效，进了连载就不再进题材分类', () => {
+  // 标题里全是「副业 / 自媒体 / 赚钱」这些题材词，但它们其实是同一个连载
+  const items = [
+    item({ id: '1', title: '如果自媒体还能赚钱，那我就用100天做一次真实实验（第4天）', bodyMd: '副业 赚钱 自媒体' }),
+    item({ id: '2', title: '如果自媒体还能赚钱，那我就用100天做一次真实实验（第5天）', bodyMd: '副业 赚钱 自媒体' }),
+    item({ id: '3', title: '如果自媒体还能赚钱，那我就用100天做一次真实实验（第6天）', bodyMd: '副业 赚钱 自媒体' }),
+    item({ id: '4', title: '前端构建', bodyMd: '前端 构建 缓存 组件 模块化' }),
+  ];
+  const result = buildTopics(items);
+
+  const series = result.topics.filter((topic) => topic.kind === 'series');
+  assert.equal(series.length, 1, `应只有一簇连载，实际 ${series.length}`);
+  assert.equal(series[0]?.name, `${SERIES_TOPIC}/${JOURNAL}`);
+  assert.deepEqual(series[0]?.items, ['1', '2', '3'], '簇内按序号排');
+
+  // 进了连载就不再进题材分类：三篇都不许出现在题材主题里
+  const topicItems = result.topics.filter((topic) => topic.kind === 'topic').flatMap((topic) => topic.items);
+  assert.deepEqual(topicItems, ['4'], `题材分类里只该剩非连载那篇，实际 ${topicItems.join(',')}`);
+
+  // 但每篇仍要有 topic（数据浏览、索引、EPUB 章节页都靠它）
+  assert.equal(items[0]?.topic, `${SERIES_TOPIC}/${JOURNAL}`);
+  assert.equal(items[0]?.series, JOURNAL);
+});
+
+test('buildTopics：连载名与主题名撞名时，连载优先、主题名让路', () => {
+  const items = [
+    item({ id: '1', title: '副业与赚钱一、先算清楚账', bodyMd: '副业 赚钱 收入' }),
+    item({ id: '2', title: '副业与赚钱二、再谈进货', bodyMd: '副业 赚钱 收入' }),
+    item({ id: '3', title: '副业与赚钱三、最后说复购', bodyMd: '副业 赚钱 收入' }),
+    item({ id: '4', title: '摆摊卖了三个月，收入够付房租吗？', bodyMd: '摆摊 副业 收入 利润' }),
+  ];
+  const result = buildTopics(items);
+  const names = result.topics.map((topic) => topic.name);
+  const seriesName = `${SERIES_TOPIC}/副业与赚钱`;
+  assert.ok(names.includes(seriesName), `应有一个连载叫 ${seriesName}，实际 ${names.join(' / ')}`);
+  // 题材那个「副业与赚钱」必须让路，否则目录里两处同名，用户分不清
+  assert.ok(!names.includes('副业与赚钱'), `题材分类不该还叫原名，实际 ${names.join(' / ')}`);
+  assert.ok(
+    names.some((name) => name.startsWith('副业与赚钱')),
+    '题材分类应保留可读的名字，只加区分后缀',
+  );
+  // 目录名不许撞车
+  const dirs = result.topics.map((topic) => topic.dir);
+  assert.equal(new Set(dirs).size, dirs.length, `目录名重复：${dirs.join(',')}`);
+});
