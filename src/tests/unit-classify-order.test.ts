@@ -373,3 +373,28 @@ test('buildTopics：连载名与主题名撞名时，连载优先、主题名让
   const dirs = result.topics.map((topic) => topic.dir);
   assert.equal(new Set(dirs).size, dirs.length, `目录名重复：${dirs.join(',')}`);
 });
+test('buildTopics：重跑与顺序变化都不许让连载名 / 成员漂移', () => {
+  const items = [
+    item({ id: '1', title: '如果自媒体还能赚钱，那我就用100天做一次真实实验（第4天）', bodyMd: '副业 赚钱' }),
+    item({ id: '2', title: '如果自媒体还能赚钱，那我就用100天做一次真实实验（第5天）', bodyMd: '副业 赚钱' }),
+    item({ id: '3', title: '如果自媒体还能赚钱，那我就用100天做一次真实实验（第6天）', bodyMd: '副业 赚钱' }),
+    item({ id: '4', title: '前端构建', bodyMd: '前端 构建 缓存 组件' }),
+  ];
+  const signature = (list: ReturnType<typeof item>[]) => {
+    const result = buildTopics(list.map((entry) => ({ ...entry })));
+    return result.topics.map((topic) => `${topic.kind}|${topic.name}|${topic.dir}|${[...topic.items].sort().join(',')}`);
+  };
+
+  const first = signature(items);
+  // 1) 重跑幂等
+  assert.deepEqual(signature(items), first, '同样的内容重跑，分类必须一模一样');
+  // 2) 与输入顺序无关（抓取顺序会变，分类不能跟着变）
+  assert.deepEqual(signature([...items].reverse()), first, '条目顺序反转后结果必须相同');
+  // 3) 新增一篇同日更：老成员不许被改名或挤出去
+  const extra = { ...items[0], id: '999', title: '如果自媒体还能赚钱，那我就用100天做一次真实实验（第97天）' } as ReturnType<typeof item>;
+  const grown = signature([...items, extra]);
+  const seriesBefore = first.find((line) => line.startsWith('series|'));
+  const seriesAfter = grown.find((line) => line.startsWith('series|'));
+  assert.equal(seriesAfter?.split('|')[1], seriesBefore?.split('|')[1], '连载名不许漂移');
+  assert.equal(seriesAfter?.split('|')[3], '1,2,3,999', '原成员都在，新成员进同一簇');
+});
