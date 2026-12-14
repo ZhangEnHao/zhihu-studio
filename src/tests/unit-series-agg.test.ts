@@ -127,12 +127,13 @@ test('连载聚合：日常序号词 问题一 / 方案二 / 第一 不许聚成
 });
 
 test('连载识别：归档里真实的「之N」「第N回」「（第N天）」三种形态', () => {
-  assert.deepEqual(seriesMatch('如果自媒体还能赚钱,那我就用100天做一次真实实验（第4天）'), {
-    name: '如果自媒体还能赚钱,那我就用100天做一次真实实验',
+  // 连载名用**原标题**（用户拍板）：全角标点保留，不归一成半角
+  assert.deepEqual(seriesMatch('如果自媒体还能赚钱，那我就用100天做一次真实实验（第4天）'), {
+    name: '如果自媒体还能赚钱，那我就用100天做一次真实实验',
     key: [4],
   });
-  assert.deepEqual(seriesMatch('如果自媒体还能赚钱,那我就用100天做一次真实实验（第30天·月度复盘版）'), {
-    name: '如果自媒体还能赚钱,那我就用100天做一次真实实验',
+  assert.deepEqual(seriesMatch('如果自媒体还能赚钱，那我就用100天做一次真实实验（第30天·月度复盘版）'), {
+    name: '如果自媒体还能赚钱，那我就用100天做一次真实实验',
     key: [30],
   });
   assert.deepEqual(seriesMatch('《楼层的另一边》第十回：明知病在偏偏难医，空议一场场又散场'), {
@@ -181,12 +182,12 @@ test('夹具全量：50 条人工标注全部兑现', () => {
     .sort();
   assert.deepEqual(summary, [
     `副业实验:6`,
-    `如果自媒体还能赚钱,那我就用100天做一次真实实验:13`,
+    `如果自媒体还能赚钱，那我就用100天做一次真实实验:13`,
     `楼层的另一边:6`,
     `知乎三部曲:3`,
   ]);
   // 开篇（无序号那篇）真的进了簇，而且排最前
-  const journal = clusters.get('如果自媒体还能赚钱,那我就用100天做一次真实实验');
+  const journal = clusters.get('如果自媒体还能赚钱，那我就用100天做一次真实实验');
   assert.equal(journal?.members[0]?.title, '如果自媒体还能赚钱，那我就用100天做一次真实实验', '开篇应排第一');
 });
 
@@ -210,7 +211,7 @@ test('连载阈值是规则文件里的数据：默认 3 篇，2 篇不算连载
 });
 
 // ---------------------------------------------------------------- 没序号但同前缀的并进连载（用户拍板）
-const JOURNAL = '如果自媒体还能赚钱,那我就用100天做一次真实实验';
+const JOURNAL = '如果自媒体还能赚钱，那我就用100天做一次真实实验';
 
 test('连载聚合：没序号的开篇 / 番外也并进连载，开篇排最前、番外排最后', () => {
   const titles = [
@@ -241,4 +242,23 @@ test('连载聚合：没序号的开篇 / 番外也并进连载，开篇排最�
   assert.equal(withIntruder.get(JOURNAL)?.members.length, 4, '同前缀但带长尾的标题不许被吸进连载（4 = 三篇有编号 + 开篇）');
   const intruderMembers = withIntruder.get(JOURNAL)?.members.map((member) => member.title) ?? [];
   assert.ok(!intruderMembers.includes(intruder), '带长尾的标题不该出现在成员里');
+});
+test('连载名用原标题：全角标点保留；成员写法全半角不一仍聚成一簇', () => {
+  // 显示名保留原标题里的全角标点（目录名里看到「，」是预期行为）
+  assert.deepEqual(seriesMatch('如果自媒体还能赚钱，那我就用100天做一次真实实验（第4天）'), {
+    name: '如果自媒体还能赚钱，那我就用100天做一次真实实验',
+    key: [4],
+  });
+
+  // 同一连载、三篇名字里逗号写法不一（全角 / 半角 / 全角）：
+  // 成簇靠归一化（不拆簇），显示名取排序第一篇（key 最小）的原名
+  const items = [
+    '人生，下半场一、开场',
+    '人生,下半场二、中场',
+    '人生，下半场三、终场',
+  ].map((title, index) => itemOf({ source: 'constructed', title, series: '人生，下半场' }, index));
+  const clusters = aggregateSeries(items, 3);
+  assert.equal(clusters.size, 1, '归一化保证不因标点写法不同拆成两簇');
+  const cluster = [...clusters.values()][0];
+  assert.equal(cluster?.name, '人生，下半场', '显示名取排序第一篇的原名（全角逗号）');
 });

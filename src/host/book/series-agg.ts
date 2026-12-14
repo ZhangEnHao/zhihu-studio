@@ -20,6 +20,8 @@ export interface SeriesMember {
   id: string;
   title: string;
   key: number[];
+  /** 该成员标题里读出的连载**原名**（全角标点保留），簇的显示名取排序第一篇的这个。 */
+  name: string;
 }
 
 export interface SeriesCluster {
@@ -86,6 +88,16 @@ const FULLWIDTH_PUNCT: Record<string, string> = {
   '–': '-',
   '⋯': '…',
 };
+
+/**
+ * 匹配用的文本：只去空白，**保留全半角**。
+ *
+ * 为什么不直接用归一化文本匹配：连载名要用原名（用户拍板），如果在归一化后的
+ * 文本上取名字，全角逗号就变半角了。正则的字符类两种宽度都收，所以去空白就够。
+ */
+function squeezeTitle(title: string): string {
+  return (title ?? '').replace(/\s+/g, '');
+}
 
 /** 两级编号：`前缀 + 三 + 1`，序号后可直接结尾，也可接顿号/逗号/冒号再接小标题。 */
 const LEVEL2 = /^(.+?)\s*([一二三四五六七八九十]{1,3})\s*(\d{1,2})(?:\s*[、，,：:.。]\s*.*)?$/;
@@ -203,9 +215,13 @@ function candidatesOf(text: string): Candidate[] {
  * 为什么不改成「前缀更长」：真实归档里的 `知乎三部曲之二(1)` / `之二（2）`，
  * 若把 `之二` 吸进名字，就会拆成「知乎三部曲」1 篇 +「知乎三部曲之二」2 篇，
  * 两簇都够不上阈值，整个连载反而消失。这一点是用真实归档量出来的，写进了结论。
+ *
+ * 匹配用「去空白、保留全半角」的文本（正则的字符类两种宽度都收），
+ * 返回的连载名也因此是**原标题**：全角逗号保留，不归一成半角（用户拍板）。
+ * 归一化只发生在聚合成簇时（见 `aggregateSeries`）。
  */
 export function seriesMatch(title: string): SeriesMatch | null {
-  const text = normalizeSeriesTitle(title).trim();
+  const text = squeezeTitle(title);
   if (!text) return null;
 
   const candidates = candidatesOf(text)
@@ -250,42 +266,57 @@ function absorbKey(normTitle: string, normName: string): number[] | null {
 }
 
 /**
- * 聚合：同一连载名、**有编号的**成员数达到 minCount 才算连载；1 篇永远不会成簇。
+ * 聚合：同一连载、**有编号的**成员数达到 minCount 才算连载；1 篇永远不会成簇。
  *
- * 成簇之后，再把没序号但同前缀的开篇 / 番外并进去（用户拍板）；
- * 它们不参与成簇门槛 —— 否则一个孤零零的标题就能把门槛凑出来。
+ * - 成簇按**归一化后的名字**分组：同一连载里「，」/「,」写法不一，不许拆成两簇。
+ * - 簇的显示名用**原名**（用户拍板）：取排序第一篇（层级键最小）的名字，全角标点保留。
+ * - 成簇之后，再把没序号但同前缀的开篇 / 番外并进去（用户拍板）；
+ *   它们不参与成簇门槛 —— 否则一个孤零零的标题就能把门槛凑出来。
  */
 export function aggregateSeries(items: ItemRecord[], minCount = 3): Map<string, SeriesCluster> {
+  // 归一化名字 → 成员（成员身上带原名，最后用来当显示名）
   const buckets = new Map<string, SeriesMember[]>();
   for (const item of items) {
     const match = seriesMatch(item.title ?? '');
     if (!match) continue;
-    const bucket = buckets.get(match.name) ?? [];
-    bucket.push({ id: String(item.id), title: item.title ?? '', key: match.key });
-    buckets.set(match.name, bucket);
+    const normName = normalizeSeriesTitle(match.name);
+    const bucket = buckets.get(normName) ?? [];
+    bucket.push({ id: String(item.id), title: item.title ?? '', key: match.key, name: match.name });
+    buckets.set(normName, bucket);
   }
 
+  // 满足门槛的先成形；normName 暂存在簇名位置，吸收阶段还要用它对前缀
   const clusters = new Map<string, SeriesCluster>();
-  for (const [name, members] of buckets) {
+  for (const [normName, members] of buckets) {
     if (members.length < Math.max(2, minCount)) continue;
-    clusters.set(name, { name, members });
+    clusters.set(normName, { name: normName, members });
   }
 
-  // 没序号但同前缀的并进已成的簇
+  // 没序号但同前缀的并进已成的簇（开篇 / 番外）
   for (const item of items) {
     if (seriesMatch(item.title ?? '')) continue;
     const normTitle = normalizeSeriesTitle(item.title ?? '');
     if (!normTitle) continue;
-    for (const [name, cluster] of clusters) {
-      const key = absorbKey(normTitle, name);
+    for (const [normName, cluster] of clusters) {
+      const key = absorbKey(normTitle, normName);
       if (key === null) continue;
-      cluster.members.push({ id: String(item.id), title: item.title ?? '', key });
+      cluster.members.push({
+        id: String(item.id),
+        title: item.title ?? '',
+        key,
+        // 原名就是它的整条标题（去空白、剥两端书名号/标点）
+        name: cleanName(squeezeTitle(item.title ?? '')),
+      });
       break;
     }
   }
 
-  for (const cluster of clusters.values()) {
+  // 排序，并把簇名换成「排序第一篇的原名」
+  const named = new Map<string, SeriesCluster>();
+  for (const [normName, cluster] of clusters) {
     cluster.members.sort((a, b) => compareSeriesKey(a.key, b.key) || a.id.localeCompare(b.id));
+    const displayName = cluster.members[0]?.name ?? normName;
+    named.set(displayName, { name: displayName, members: cluster.members });
   }
-  return clusters;
+  return named;
 }
