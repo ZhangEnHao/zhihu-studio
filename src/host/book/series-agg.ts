@@ -47,10 +47,45 @@ export function cnNumber(text: string): number | null {
   return CN_DIGITS[value] ?? null;
 }
 
-/** 归一化标题（全角/半角、空格等）。占位：先原样返回。 */
+/**
+ * 归一化标题：全角 → 半角（括号、冒号、逗号、句号、问号、字母数字），再去掉所有空白。
+ *
+ * 为什么必须先归一：同一位作者写同一个连载时会混用 `（2）` 和 `(2)`、
+ * 全角冒号和半角冒号。不归一，同一个连载会被拆成两簇，两簇都够不上阈值，最后全落回题材分类。
+ * 空白去掉是因为「副业实验 三1」和「副业实验三1」是同一个连载。
+ */
 export function normalizeSeriesTitle(title: string): string {
-  return title ?? '';
+  const text = title ?? '';
+  const chars: string[] = [];
+  for (const char of text) {
+    const code = char.codePointAt(0) ?? 0;
+    // 全角 ASCII（U+FF01..U+FF5E）整体搬到半角
+    if (code >= 0xff01 && code <= 0xff5e) {
+      chars.push(String.fromCodePoint(code - 0xfee0));
+      continue;
+    }
+    const mapped = FULLWIDTH_PUNCT[char];
+    if (mapped !== undefined) {
+      chars.push(mapped);
+      continue;
+    }
+    if (/\s/.test(char)) continue;
+    chars.push(char);
+  }
+  return chars.join('');
 }
+
+/** 全角 ASCII 之外还需要单独收的几个符号（引号、破折号、省略号、不间断空格）。 */
+const FULLWIDTH_PUNCT: Record<string, string> = {
+  '\u3000': ' ',
+  '“': '"',
+  '”': '"',
+  '‘': "'",
+  '’': "'",
+  '—': '-',
+  '–': '-',
+  '⋯': '…',
+};
 
 /** 两级编号：`前缀 + 三 + 1`，序号后可直接结尾，也可接顿号/逗号/冒号再接小标题。 */
 const LEVEL2 = /^(.+?)\s*([一二三四五六七八九十]{1,3})\s*(\d{1,2})(?:\s*[、，,：:.。]\s*.*)?$/;

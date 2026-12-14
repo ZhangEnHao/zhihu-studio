@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { SERIES_LABELS, type SeriesLabelCase } from './fixtures/numbered-series-labels.js';
-import { aggregateSeries, seriesMatch } from '../host/book/series-agg.js';
+import { aggregateSeries, normalizeSeriesTitle, seriesMatch } from '../host/book/series-agg.js';
 import type { ItemRecord } from '../shared/contracts.js';
 
 /** 把夹具条目变成 ItemRecord（id 取出处里的 item id，构造条目用序号补一个）。 */
@@ -79,5 +79,26 @@ test('连载聚合：两级编号 XXX三1 / XXX三2 解析成层级键，顺序�
       '副业实验四',
     ],
     '三1、三2 要排在 三 之后、四 之前',
+  );
+});
+
+test('连载归一化：全角半角括号 / 中英文冒号 / 空格都归一', () => {
+  // 归一化是识别的前置步骤：不先归一，同一连载会被拆成两簇
+  assert.equal(normalizeSeriesTitle('副业实验三1（先算平台费）'), '副业实验三1(先算平台费)');
+  assert.equal(normalizeSeriesTitle('副业实验三1：先算平台费'), '副业实验三1:先算平台费');
+  assert.equal(normalizeSeriesTitle('副业实验 三1 、 先算平台费'), '副业实验三1、先算平台费');
+  assert.equal(normalizeSeriesTitle('副业实验三2（再算物流费）'), '副业实验三2(再算物流费)');
+});
+
+test('连载归一化：括号写法混用不许把同一连载拆成两簇', () => {
+  // 同一位作者手写全角 / 半角括号混用（真实归档里 知乎三部曲之二(1) 与 （2） 就是这种混用）
+  const titles = ['（副业实验）一、先算清楚账', '(副业实验)二、再谈进货', '（副业实验）三、最后说复购'];
+  const items = titles.map((title, index) => itemOf({ source: 'constructed', title, series: '（副业实验）' }, index));
+  const clusters = aggregateSeries(items, 3);
+  assert.equal(clusters.size, 1, `括号写法不同被拆成了 ${clusters.size} 簇`);
+  const cluster = [...clusters.values()][0];
+  assert.deepEqual(
+    cluster?.members.map((member) => member.key),
+    [[1], [2], [3]],
   );
 });
