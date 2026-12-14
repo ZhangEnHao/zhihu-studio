@@ -4,6 +4,10 @@
   "minScore": 3,
   "titleWeight": 4,
   "bodyLimit": 6000,
+  "series": {
+    "minCount": 3,
+    "note": "连载（前置聚合）成簇所需的最少篇数。1 篇永远不成类，写 1 也会被抬到 2。默认 3：在 1287 条真实标题上，3 篇与 2 篇的成簇结果完全一样（都是 3 簇 110 条），真实数据里没有「只有两篇一对」的连载，所以取保守的 3。某本书想放宽，就在该书目录的 _classify_rules.json 里把 minCount 改成 2。"
+  },
   "strongKeywords": [
     "情劫",
     "渣男",

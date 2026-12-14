@@ -37,6 +37,11 @@ export interface ClassifyRules {
   bodyLimit: number;
   strongKeywords: string[];
   topics: Array<{ name: string; keywords: string[] }>;
+  /** 连载（系列）识别的口径；不写就用代码里的默认值。 */
+  series?: {
+    /** 聚成连载所需的最少篇数，低于 2 会被抬到 2。 */
+    minCount?: number;
+  };
 }
 
 const RULES_FILE = 'classify-rules.json';
@@ -166,6 +171,20 @@ export function classifyText(
 /** 规则里定义的主题名（按文件里的顺序）。 */
 export function topicNames(rules: ClassifyRules = loadClassifyRules()): string[] {
   return rules.topics.map((topic) => topic.name);
+}
+
+/** 聚成连载所需的最少篇数（规则文件里的 `series.minCount` 才是权威值，这里只作默认）。 */
+export const SERIES_MIN_COUNT = 3;
+
+/**
+ * 连载阈值：读规则文件里的 `series.minCount`。
+ *
+ * 为什么抬到至少 2：只有 1 篇的东西永远是「一篇」，不该单独成类；
+ * 这一轮实验（1287 条真实标题）里 3 篇与 2 篇的成簇结果完全一样，
+ * 所以默认保守取 3，允许某本书在 `_classify_rules.json` 里调低。
+ */
+export function seriesMinCount(rules: ClassifyRules = loadClassifyRules()): number {
+  return Math.max(2, rules.series?.minCount ?? SERIES_MIN_COUNT);
 }
 
 

@@ -1,12 +1,13 @@
-﻿import assert from 'node:assert/strict';
+import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { SERIES_LABELS, type SeriesLabelCase } from './fixtures/numbered-series-labels.js';
 import { aggregateSeries, normalizeSeriesTitle, seriesMatch } from '../host/book/series-agg.js';
+import { loadClassifyRules, resetClassifyRules, seriesMinCount } from '../host/book/classify.js';
 import type { ItemRecord } from '../shared/contracts.js';
 
 /** 把夹具条目变成 ItemRecord（id 取出处里的 item id，构造条目用序号补一个）。 */
-function itemOf(entry: SeriesLabelCase, index: number): ItemRecord {
+function itemOf(entry: Pick<SeriesLabelCase, 'source' | 'title' | 'series' | 'key'>, index: number): ItemRecord {
   const id = entry.source === 'constructed' ? `c${index}` : (entry.source.split('#')[1] as string);
   return {
     id,
@@ -181,4 +182,23 @@ test('夹具全量：50 条人工标注全部兑现', () => {
     `楼层的另一边:6`,
     `知乎三部曲:3`,
   ]);
+});
+
+test('连载阈值是规则文件里的数据：默认 3 篇，2 篇不算连载，1 篇永远不算', () => {
+  resetClassifyRules();
+  const rules = loadClassifyRules();
+  assert.equal(seriesMinCount(rules), 3, '默认阈值应为 3 篇');
+
+  // 覆盖成 2 篇：同样的两篇就该成连载了（证明阈值真的从规则里读）
+  const two = [
+    itemOf({ source: 'constructed', title: '旧城记事一、搬家', series: '旧城记事', key: [1] }, 0),
+    itemOf({ source: 'constructed', title: '旧城记事二、邻居', series: '旧城记事', key: [2] }, 1),
+  ];
+  assert.equal(aggregateSeries(two, 3).size, 0, '3 篇门槛下，两篇不成连载');
+  assert.equal(aggregateSeries(two, 2).size, 1, '2 篇门槛下，两篇成连载');
+
+  // 只有 1 篇时必须回落题材分类 —— 阈值再低也不许单独成类
+  const one = [itemOf({ source: 'constructed', title: '旧城记事一、搬家', series: '旧城记事', key: [1] }, 0)];
+  assert.equal(aggregateSeries(one, 1).size, 0, '只有 1 篇时，阈值给 1 也不许成簇');
+  assert.equal(seriesMinCount({ ...rules, series: { minCount: 1 } }), 2, '规则里写 1 也要抬到 2');
 });
