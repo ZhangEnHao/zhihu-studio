@@ -227,7 +227,34 @@ export function compareSeriesKey(a: number[], b: number[]): number {
   return 0;
 }
 
-/** 聚合：同一连载名、成员数达到 minCount 才算连载；1 篇永远不会成簇。 */
+/** 没序号成员的层级键：开篇排最前，番外 / 完结排最后。 */
+const OPENER_KEY = 0;
+const TAIL_KEY = Number.MAX_SAFE_INTEGER;
+
+/** 番外 / 完结这类「连载名 + 短括号后缀」的形状（归一化后）。 */
+const EXTRA_SUFFIX = /^[（(][^（）()]{0,12}[）)]$/;
+
+/**
+ * 没序号的标题能不能并进这个连载：
+ * - 标题正好是连载名 → 开篇，排最前；
+ * - 连载名 + 短括号后缀（番外 / 完结 / 总结）→ 排最后。
+ *
+ * 后面跟着长尾巴的不算 —— 防止把「顺嘴提到连载名」的标题吸进来。
+ */
+function absorbKey(normTitle: string, normName: string): number[] | null {
+  if (normTitle === normName) return [OPENER_KEY];
+  if (normTitle.startsWith(normName) && EXTRA_SUFFIX.test(normTitle.slice(normName.length))) {
+    return [TAIL_KEY];
+  }
+  return null;
+}
+
+/**
+ * 聚合：同一连载名、**有编号的**成员数达到 minCount 才算连载；1 篇永远不会成簇。
+ *
+ * 成簇之后，再把没序号但同前缀的开篇 / 番外并进去（用户拍板）；
+ * 它们不参与成簇门槛 —— 否则一个孤零零的标题就能把门槛凑出来。
+ */
 export function aggregateSeries(items: ItemRecord[], minCount = 3): Map<string, SeriesCluster> {
   const buckets = new Map<string, SeriesMember[]>();
   for (const item of items) {
@@ -241,8 +268,24 @@ export function aggregateSeries(items: ItemRecord[], minCount = 3): Map<string, 
   const clusters = new Map<string, SeriesCluster>();
   for (const [name, members] of buckets) {
     if (members.length < Math.max(2, minCount)) continue;
-    members.sort((a, b) => compareSeriesKey(a.key, b.key) || a.id.localeCompare(b.id));
     clusters.set(name, { name, members });
+  }
+
+  // 没序号但同前缀的并进已成的簇
+  for (const item of items) {
+    if (seriesMatch(item.title ?? '')) continue;
+    const normTitle = normalizeSeriesTitle(item.title ?? '');
+    if (!normTitle) continue;
+    for (const [name, cluster] of clusters) {
+      const key = absorbKey(normTitle, name);
+      if (key === null) continue;
+      cluster.members.push({ id: String(item.id), title: item.title ?? '', key });
+      break;
+    }
+  }
+
+  for (const cluster of clusters.values()) {
+    cluster.members.sort((a, b) => compareSeriesKey(a.key, b.key) || a.id.localeCompare(b.id));
   }
   return clusters;
 }

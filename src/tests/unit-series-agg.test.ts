@@ -160,13 +160,16 @@ test('连载识别：之N 后面带括号小序号时算两级（知乎三部曲
 });
 
 test('夹具全量：50 条人工标注全部兑现', () => {
-  // 逐条核对人工标注：属于哪个连载、层级键是多少
+  // 逐条核对人工标注：属于哪个连载、层级键是多少。
+  // absorbed 的成员（开篇这类）标题里没有序号，seriesMatch 认不出它们，
+  // 它们是靠「同前缀」被并进簇的，所以只在成簇结果里核对。
   for (const entry of SERIES_LABELS) {
     const match = seriesMatch(entry.title);
     if (entry.series === null) {
       assert.equal(match, null, `「${entry.title}」标注为不属于任何连载，实际 ${JSON.stringify(match)}`);
       continue;
     }
+    if (entry.absorbed) continue;
     assert.equal(match?.name, entry.series, `「${entry.title}」连载名不对`);
     assert.deepEqual(match?.key, entry.key, `「${entry.title}」层级键不对`);
   }
@@ -178,10 +181,13 @@ test('夹具全量：50 条人工标注全部兑现', () => {
     .sort();
   assert.deepEqual(summary, [
     `副业实验:6`,
-    `如果自媒体还能赚钱,那我就用100天做一次真实实验:12`,
+    `如果自媒体还能赚钱,那我就用100天做一次真实实验:13`,
     `楼层的另一边:6`,
     `知乎三部曲:3`,
   ]);
+  // 开篇（无序号那篇）真的进了簇，而且排最前
+  const journal = clusters.get('如果自媒体还能赚钱,那我就用100天做一次真实实验');
+  assert.equal(journal?.members[0]?.title, '如果自媒体还能赚钱，那我就用100天做一次真实实验', '开篇应排第一');
 });
 
 test('连载阈值是规则文件里的数据：默认 3 篇，2 篇不算连载，1 篇永远不算', () => {
@@ -201,4 +207,38 @@ test('连载阈值是规则文件里的数据：默认 3 篇，2 篇不算连载
   const one = [itemOf({ source: 'constructed', title: '旧城记事一、搬家', series: '旧城记事', key: [1] }, 0)];
   assert.equal(aggregateSeries(one, 1).size, 0, '只有 1 篇时，阈值给 1 也不许成簇');
   assert.equal(seriesMinCount({ ...rules, series: { minCount: 1 } }), 2, '规则里写 1 也要抬到 2');
+});
+
+// ---------------------------------------------------------------- 没序号但同前缀的并进连载（用户拍板）
+const JOURNAL = '如果自媒体还能赚钱,那我就用100天做一次真实实验';
+
+test('连载聚合：没序号的开篇 / 番外也并进连载，开篇排最前、番外排最后', () => {
+  const titles = [
+    '如果自媒体还能赚钱，那我就用100天做一次真实实验（第4天）',
+    '如果自媒体还能赚钱，那我就用100天做一次真实实验',
+    '如果自媒体还能赚钱，那我就用100天做一次真实实验（第5天）',
+    '如果自媒体还能赚钱，那我就用100天做一次真实实验（第6天）',
+    '如果自媒体还能赚钱，那我就用100天做一次真实实验（番外）',
+  ];
+  const items = titles.map((title, index) => itemOf({ source: 'constructed', title, series: JOURNAL }, index));
+  const clusters = aggregateSeries(items, 3);
+  assert.equal(clusters.size, 1, `应只有一簇，实际 ${clusters.size}`);
+  const cluster = [...clusters.values()][0];
+  assert.deepEqual(
+    cluster?.members.map((member) => member.title),
+    [titles[1], titles[0], titles[2], titles[3], titles[4]],
+    '开篇（无序号）排最前，番外（无序号）排最后',
+  );
+  // 开篇自己没有序号：seriesMatch 认不出它，它是被「同前缀」并进去的
+  assert.equal(seriesMatch(titles[1] as string), null);
+
+  // 前缀相同但后面跟的不是短括号后缀的，不许并（防止把顺嘴提到的标题吸进来）
+  const intruder = '如果自媒体还能赚钱，那我就用100天做一次真实实验的另一面';
+  const withIntruder = aggregateSeries(
+    [...titles.slice(0, 4), intruder].map((title, index) => itemOf({ source: 'constructed', title, series: JOURNAL }, index)),
+    3,
+  );
+  assert.equal(withIntruder.get(JOURNAL)?.members.length, 4, '同前缀但带长尾的标题不许被吸进连载（4 = 三篇有编号 + 开篇）');
+  const intruderMembers = withIntruder.get(JOURNAL)?.members.map((member) => member.title) ?? [];
+  assert.ok(!intruderMembers.includes(intruder), '带长尾的标题不该出现在成员里');
 });

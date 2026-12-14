@@ -21,6 +21,8 @@ export interface SeriesLabelCase {
   series: string | null;
   /** 人工判定：层级键。不属于连载时为空。 */
   key?: number[];
+  /** 标题里没有序号、靠「同前缀」并进连载的成员（开篇 / 番外）。 */
+  absorbed?: boolean;
   /** 为什么这样标。 */
   note: string;
 }
@@ -41,8 +43,10 @@ export const SERIES_LABELS: SeriesLabelCase[] = [
   {
     source: '远帆1612#2081409434455229388',
     title: '如果自媒体还能赚钱，那我就用100天做一次真实实验',
-    series: null,
-    note: '整个连载的开篇，标题里没有序号；所以它不在序号序列里，回落题材分类（这是「有 1 篇也不算连载」的真实样例）',
+    series: JOURNAL,
+    key: [0],
+    absorbed: true,
+    note: '整个连载的开篇，标题里没有序号。用户拍板（2026-12-14）：这类没序号但同前缀的也要并进连载，排在最前面',
   },
   {
     source: '远帆1612#2082115419675144721',
