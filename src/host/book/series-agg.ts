@@ -93,6 +93,29 @@ const LEVEL2 = /^(.+?)\s*([一二三四五六七八九十]{1,3})\s*(\d{1,2})(?:\
 /** 一级编号：`前缀 + 一/二/三…`，序号后可直接结尾，也可接顿号/逗号/冒号再接小标题。 */
 const LEVEL1 = /^(.+?)\s*([一二三四五六七八九十]{1,3})\s*(?:[、，,：:.。]\s*(.*))?$/;
 
+/**
+ * 日常序号词：这些词后面跟「一二三」时是编号列举，不是连载序号。
+ *
+ * 只做**整名匹配**（`问题一` 的前缀正好是 `问题` 才算），不做包含匹配：
+ * `面试问题一` 的前缀是 `面试问题`，不在此列，仍可以成连载。
+ */
+const DAILY_ENUM_NAMES = new Set([
+  '问题', '方案', '方法', '方式', '原因', '理由', '步骤', '阶段', '方面', '部分',
+  '条件', '要点', '要素', '选项', '结论', '建议', '做法', '看法', '想法',
+  '好处', '坏处', '优点', '缺点', '区别', '变化', '情况', '内容',
+  '第', '其', '该', '这', '那', '哪', '每', '某',
+]);
+
+/** 前缀以这些字结尾时，后面的「一 / 二 / 三」是序数或代词，不是连载序号。 */
+const BAD_NAME_TAIL = ['第', '之', '其', '该', '此', '这', '那', '哪', '每', '某'];
+
+/** 前缀能不能当连载名。 */
+function usableName(name: string): boolean {
+  if (name.length < 2) return false;
+  if (DAILY_ENUM_NAMES.has(name)) return false;
+  return !BAD_NAME_TAIL.some((tail) => name.endsWith(tail));
+}
+
 /** 识别一篇标题的连载归属。 */
 export function seriesMatch(title: string): SeriesMatch | null {
   const text = normalizeSeriesTitle(title).trim();
@@ -104,14 +127,14 @@ export function seriesMatch(title: string): SeriesMatch | null {
     const name = (level2[1] ?? '').trim();
     const outer = cnNumber(level2[2] ?? '');
     const inner = Number(level2[3]);
-    if (name.length >= 2 && outer !== null) return { name, key: [outer, inner] };
+    if (usableName(name) && outer !== null) return { name, key: [outer, inner] };
   }
 
   const level1 = LEVEL1.exec(text);
   if (level1) {
     const name = (level1[1] ?? '').trim();
     const number = cnNumber(level1[2] ?? '');
-    if (name.length >= 2 && number !== null) return { name, key: [number] };
+    if (usableName(name) && number !== null) return { name, key: [number] };
   }
   return null;
 }

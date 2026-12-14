@@ -102,3 +102,25 @@ test('连载归一化：括号写法混用不许把同一连载拆成两簇', ()
     [[1], [2], [3]],
   );
 });
+
+test('连载聚合：日常序号词 问题一 / 方案二 / 第一 不许聚成连载', () => {
+  // 用户点名的误合并：这些「一 / 二 / 三」是日常序号词，不是连载序号。
+  // 每族给够 3 篇 —— 光靠「不足阈值」挡不住，必须是识别阶段就拒绝。
+  const families = [
+    ['问题一：为什么一上线就崩', '问题二：为什么第二天就没人来', '问题三：为什么没人复购'],
+    ['方案二：先做流量再谈变现', '方案一：先把账算清楚', '方案三：先做内容再谈转化'],
+    ['第一：先说结论', '第二：再说成本', '第三：最后总结'],
+  ];
+  for (const titles of families) {
+    for (const title of titles) {
+      assert.equal(seriesMatch(title), null, `「${title}」不该被认成连载`);
+    }
+    const items = titles.map((title, index) => itemOf({ source: 'constructed', title, series: null }, index));
+    assert.equal(aggregateSeries(items, 3).size, 0, `「${titles[0]}」这一族不该聚成连载`);
+  }
+
+  // 反向对照：同样的形状，但前缀是真连载名时，必须照旧聚起来（防止把守卫写成「一律拒绝」）
+  const real = ['副业复盘一、先算清楚账', '副业复盘二、再谈进货', '副业复盘三、最后说复购'];
+  const clusters = aggregateSeries(real.map((title, index) => itemOf({ source: 'constructed', title, series: '副业复盘' }, index)), 3);
+  assert.equal(clusters.size, 1);
+});
