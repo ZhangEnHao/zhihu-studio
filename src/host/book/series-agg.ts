@@ -116,27 +116,104 @@ function usableName(name: string): boolean {
   return !BAD_NAME_TAIL.some((tail) => name.endsWith(tail));
 }
 
-/** 识别一篇标题的连载归属。 */
-export function seriesMatch(title: string): SeriesMatch | null {
-  const text = normalizeSeriesTitle(title).trim();
-  if (!text) return null;
+/**
+ * 序号后面必须落在「回目标题边界」上：要么直接到结尾，要么是标点**且标点后面还有内容**。
+ *
+ * 为什么不许「标点 + 就结束」：`世界上最安全的国家之一吗？`、`压力最大的职业之一？`
+ * 里的「之一」是「其中之一」，问号是整句的句末标点，不是连载的小标题分隔符。
+ * 真实归档里这两种标题都出现过，是夹具抓出来的。
+ */
+const HEADING_BOUNDARY = '(?=$|[、，,：:.。；;—·\\-]\\S)';
 
-  // 两级先试：`三1` 若当一级解析会丢掉「1」，把 三1 / 三2 压成同一篇
+/** 「之N」：`前缀之三` / `前缀之第三部`，可带量词（部/篇/回…），后面可再跟括号小序号 `之二(1)`。 */
+const ZHI = new RegExp(
+  `^(.+?)之\\s*(?:第\\s*)?([一二三四五六七八九十]{1,3})\\s*(?:部|篇|讲|章|回|集)?\\s*(?:[（(]\\s*(\\d{1,3})\\s*[)）])?${HEADING_BOUNDARY}`,
+);
+
+/** 「第N回 / 第N讲 / 第N章」：连载回目的常见写法，后面可再跟括号小序号。 */
+const DI = new RegExp(
+  `^(.+?)第\\s*([一二三四五六七八九十]{1,3})\\s*[回讲篇章期部集]\\s*(?:[（(]\\s*(\\d{1,3})\\s*[)）])?${HEADING_BOUNDARY}`,
+);
+
+/**
+ * 结尾括号里带序号：`…（第4天）`、`…（第30天·月度复盘版）`、`…（2）`。
+ *
+ * 括号里除序号外还允许一小段附加说明（真实归档里就有「第30天·月度复盘版」），
+ * 但说明里不许再出现括号，避免把正文里的括号当序号。
+ */
+const TRAILING_PAREN = /^(.+?)[（(]\s*(?:第\s*)?([一二三四五六七八九十]{1,3}|\d{1,4})\s*[^（）()]{0,12}[)）]\s*$/;
+
+/** 名字两边要剥掉的东西：书名号、引号、标点与连接符。 */
+const NAME_TRIM = /^[\s《》「」「」"'"'()（）[\]【】、,，:：;；·—\-.。]+|[\s《》「」「」"'"'()（）[\]【】、,，:：;；·—\-.。]+$/g;
+
+function cleanName(name: string): string {
+  return (name ?? '').replace(NAME_TRIM, '');
+}
+
+interface Candidate {
+  name: string;
+  key: number[];
+  /** 规则顺序，用于最后一级并列时兜底（小的优先）。 */
+  order: number;
+}
+
+/** 全部可能的读法。识别不是「哪个先命中算哪个」，而是先收齐再挑更具体的。 */
+function candidatesOf(text: string): Candidate[] {
+  const found: Candidate[] = [];
+
   const level2 = LEVEL2.exec(text);
   if (level2) {
-    const name = (level2[1] ?? '').trim();
     const outer = cnNumber(level2[2] ?? '');
-    const inner = Number(level2[3]);
-    if (usableName(name) && outer !== null) return { name, key: [outer, inner] };
+    if (outer !== null) found.push({ name: cleanName(level2[1] ?? ''), key: [outer, Number(level2[3])], order: 1 });
   }
 
   const level1 = LEVEL1.exec(text);
   if (level1) {
-    const name = (level1[1] ?? '').trim();
     const number = cnNumber(level1[2] ?? '');
-    if (usableName(name) && number !== null) return { name, key: [number] };
+    if (number !== null) found.push({ name: cleanName(level1[1] ?? ''), key: [number], order: 2 });
   }
-  return null;
+
+  for (const [regex, order] of [
+    [ZHI, 3],
+    [DI, 3],
+  ] as const) {
+    const match = regex.exec(text);
+    if (!match) continue;
+    const outer = cnNumber(match[2] ?? '');
+    if (outer === null) continue;
+    const inner = match[3] === undefined ? null : Number(match[3]);
+    found.push({ name: cleanName(match[1] ?? ''), key: inner === null ? [outer] : [outer, inner], order });
+  }
+
+  const paren = TRAILING_PAREN.exec(text);
+  if (paren) {
+    const number = cnNumber(paren[2] ?? '');
+    if (number !== null) found.push({ name: cleanName(paren[1] ?? ''), key: [number], order: 4 });
+  }
+
+  return found;
+}
+
+/**
+ * 识别一篇标题的连载归属。
+ *
+ * 同一篇标题常有多种读法（`三1` 既能读成第 3 篇，也能读成第三部分的第 1 篇）。
+ * 挑「更具体的」：**编号层级更深**的胜 —— 也就是把更多序号算进层级键，而不是塞进连载名。
+ *
+ * 为什么不改成「前缀更长」：真实归档里的 `知乎三部曲之二(1)` / `之二（2）`，
+ * 若把 `之二` 吸进名字，就会拆成「知乎三部曲」1 篇 +「知乎三部曲之二」2 篇，
+ * 两簇都够不上阈值，整个连载反而消失。这一点是用真实归档量出来的，写进了结论。
+ */
+export function seriesMatch(title: string): SeriesMatch | null {
+  const text = normalizeSeriesTitle(title).trim();
+  if (!text) return null;
+
+  const candidates = candidatesOf(text)
+    .filter((candidate) => usableName(candidate.name))
+    .sort((a, b) => b.key.length - a.key.length || b.name.length - a.name.length || a.order - b.order);
+
+  const best = candidates[0];
+  return best ? { name: best.name, key: best.key } : null;
 }
 
 /** 层级键比较：逐级比整数，缺的级按 0 补（三 < 三1 < 三2 < 四）。 */

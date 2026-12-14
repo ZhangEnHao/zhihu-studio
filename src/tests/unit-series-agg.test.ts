@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+﻿import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { SERIES_LABELS, type SeriesLabelCase } from './fixtures/numbered-series-labels.js';
@@ -123,4 +123,62 @@ test('连载聚合：日常序号词 问题一 / 方案二 / 第一 不许聚成
   const real = ['副业复盘一、先算清楚账', '副业复盘二、再谈进货', '副业复盘三、最后说复购'];
   const clusters = aggregateSeries(real.map((title, index) => itemOf({ source: 'constructed', title, series: '副业复盘' }, index)), 3);
   assert.equal(clusters.size, 1);
+});
+
+test('连载识别：归档里真实的「之N」「第N回」「（第N天）」三种形态', () => {
+  assert.deepEqual(seriesMatch('如果自媒体还能赚钱,那我就用100天做一次真实实验（第4天）'), {
+    name: '如果自媒体还能赚钱,那我就用100天做一次真实实验',
+    key: [4],
+  });
+  assert.deepEqual(seriesMatch('如果自媒体还能赚钱,那我就用100天做一次真实实验（第30天·月度复盘版）'), {
+    name: '如果自媒体还能赚钱,那我就用100天做一次真实实验',
+    key: [30],
+  });
+  assert.deepEqual(seriesMatch('《楼层的另一边》第十回：明知病在偏偏难医，空议一场场又散场'), {
+    name: '楼层的另一边',
+    key: [10],
+  });
+  assert.deepEqual(seriesMatch('《楼层的另一边》第十一回：新头目上任空有印，老蟑螂离心各谋生'), {
+    name: '楼层的另一边',
+    key: [11],
+  });
+  // 旧的之N 写法（unit-classify-order 里已有断言）必须继续认得出，名字剥掉书名号
+  assert.deepEqual(seriesMatch('《副业笔记》之一：从摆摊开始'), { name: '副业笔记', key: [1] });
+});
+
+test('连载识别：之N 后面带括号小序号时算两级（知乎三部曲之二(1) / 之二（2））', () => {
+  assert.deepEqual(seriesMatch('知乎三部曲之第一部，2026年年底了，我为什么推荐你做知乎'), {
+    name: '知乎三部曲',
+    key: [1],
+  });
+  // 括号里的小序号是「层级键的第二级」，不是前缀的一部分：
+  // 若按「前缀更长的胜」把 之二 吸进名字，这三篇会被拆成 1 篇 + 2 篇，
+  // 两簇都不够阈值，整个连载就没了（实验测出来的结论）
+  assert.deepEqual(seriesMatch('知乎三部曲之二(1)，知乎到底怎么做。'), { name: '知乎三部曲', key: [2, 1] });
+  assert.deepEqual(seriesMatch('知乎三部曲之二（2），知乎到底怎么做'), { name: '知乎三部曲', key: [2, 2] });
+});
+
+test('夹具全量：50 条人工标注全部兑现', () => {
+  // 逐条核对人工标注：属于哪个连载、层级键是多少
+  for (const entry of SERIES_LABELS) {
+    const match = seriesMatch(entry.title);
+    if (entry.series === null) {
+      assert.equal(match, null, `「${entry.title}」标注为不属于任何连载，实际 ${JSON.stringify(match)}`);
+      continue;
+    }
+    assert.equal(match?.name, entry.series, `「${entry.title}」连载名不对`);
+    assert.deepEqual(match?.key, entry.key, `「${entry.title}」层级键不对`);
+  }
+
+  // 成簇结果：只有标注过的四个连载，成员数也要对
+  const clusters = aggregateSeries(SERIES_LABELS.map(itemOf), 3);
+  const summary = [...clusters.values()]
+    .map((cluster) => `${cluster.name}:${cluster.members.length}`)
+    .sort();
+  assert.deepEqual(summary, [
+    `副业实验:6`,
+    `如果自媒体还能赚钱,那我就用100天做一次真实实验:12`,
+    `楼层的另一边:6`,
+    `知乎三部曲:3`,
+  ]);
 });
